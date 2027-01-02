@@ -95,6 +95,16 @@ const _inTheHap = <LicenseEntry>[
 
 /// Icons and data.
 const _iconsAndData = <LicenseEntry>[
+  LicenseEntryWithLineBreaks(
+    <String>['Bamboo (photograph)'],
+    '''
+Bamboo by sgryjp, via Flickr and Openverse
+https://www.flickr.com/photos/116243018@N08/24534495905
+Creative Commons Attribution 2.0 Generic
+https://creativecommons.org/licenses/by/2.0/
+Cropped, reflected and tinted at runtime for the study desk.
+''',
+  ),
   LicenseEntryWithLineBreaks(<String>['Phosphor Icons'], _phosphorMit),
   LicenseEntryWithLineBreaks(<String>['Material Icons'], _materialIconsNotice + _apache2),
   LicenseEntryWithLineBreaks(<String>['discourse-emojis'], _discourseEmojisMit),

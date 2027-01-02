@@ -25,6 +25,9 @@ import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class _RecordingSpeaker extends Fake implements CompanionSpeaker {
+  _RecordingSpeaker({this.autoFinish = true});
+  final bool autoFinish;
+
   final _events = StreamController<CompanionVoiceEvent>.broadcast();
   final spoken = <({String id, String text, bool flush})>[];
 
@@ -43,6 +46,7 @@ class _RecordingSpeaker extends Fake implements CompanionSpeaker {
   @override
   void speak(String id, String text, {bool flush = false}) {
     spoken.add((id: id, text: text, flush: flush));
+    if (!autoFinish) return;
     scheduleMicrotask(() {
       if (_events.isClosed) return;
       _events.add(CompanionVoiceEvent(CompanionVoiceEventType.start, id));
@@ -132,6 +136,68 @@ void main() {
     setEdgeTtsDefaultSpeed(1.0);
     resetEdgeTtsCircuitBreaker();
   });
+
+  for (final scenario in ['mixed', 'interrupted', 'interrupted words', 'evicted']) {
+    testWidgets('Edge uses the final MP3 clip on the media clock ($scenario)', (tester) async {
+      const first = '第一句先完整写出目标函数、定义域与全部边界条件。';
+      const last = '第二句把结论写完整。';
+      const text = '$first$last';
+      expect(chunkForSpeakerOut(text), [first, last]);
+      final speaker = _RecordingSpeaker(autoFinish: false);
+      addTearDown(speaker.dispose);
+      final container = ProviderContainer(
+        overrides: [
+          speechSpeakerProvider.overrideWithValue(speaker),
+          speechVoiceSettingsProvider.overrideWith(
+            () => _FixedSpeechVoiceSettings(const CompanionVoiceSettings(source: CompanionVoiceSource.edge)),
+          ),
+        ],
+      );
+      addTearDown(container.dispose);
+      final ctrl = container.read(readAloudProvider.notifier);
+      final interrupted = scenario.startsWith('interrupted');
+      final duration = interrupted ? 3600 : 900;
+      for (final chunk in [first, last]) {
+        edgeTtsCache.put(
+          EdgeTtsCache.keyFor(voice: edgeTtsDefaultVoice, rate: '+0%', text: chunk),
+          EdgeTtsSynthesisResult(
+            audio: CompanionVoiceAudio(Uint8List.fromList(mp3), 'mp3', durationMs: chunk == first ? duration : 600),
+            boundaries: chunk == first && (scenario == 'mixed' || scenario == 'interrupted words')
+                ? [EdgeWordBoundary(offsetMs: 0, durationMs: duration, text: '第一句')]
+                : const [],
+          ),
+        );
+      }
+      await ctrl.toggle('clip', text);
+      final id = speaker.spoken.first.id;
+      speaker._events.add(CompanionVoiceEvent(CompanionVoiceEventType.start, id, durationMs: duration));
+      await tester.pump();
+      expect(container.read(readAloudProvider).audioDurationMs, isNull);
+      await tester.pump(const Duration(milliseconds: 500));
+      speaker._events.add(CompanionVoiceEvent(
+        interrupted ? CompanionVoiceEventType.error : CompanionVoiceEventType.done,
+        id,
+      ));
+      await tester.pump();
+      if (scenario == 'evicted') edgeTtsCache.clear();
+      final lastId = speaker.spoken.last.id;
+      expect(lastId, isNot(id));
+      speaker._events.add(CompanionVoiceEvent(CompanionVoiceEventType.start, lastId, durationMs: 600));
+      await tester.pump();
+      final state = container.read(readAloudProvider);
+      expect(state.audioDurationMs, interrupted ? 1100 : 1500);
+      expect(state.hasFinalBoundary, isFalse);
+      if (scenario == 'mixed') expect(state.playbackBoundaries.single.endMs, 900);
+      if (interrupted) {
+        expect(state.playbackBoundaries.every((b) => b.endMs <= 500), isTrue);
+      }
+      speaker._events.add(CompanionVoiceEvent(CompanionVoiceEventType.fallback, lastId));
+      await tester.pump();
+      expect(container.read(readAloudProvider).audioDurationMs, isNull);
+      ctrl.stop();
+      await tester.pump();
+    });
+  }
 
   group('Shared chunking parity (SpeakerOut <-> ReadAloudController)', () {
     test('SpeakerOut and ReadAloudController.prefetch produce 100% identical chunks without splitting short commas', () async {

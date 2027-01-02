@@ -26,7 +26,7 @@ import '../theme/motion.dart';
 import '../theme/typography.dart';
 import 'edu_board_hero_tile.dart';
 import 'edu_board_ink_renderer.dart';
-import 'edu_board_labs.dart';
+import 'edu_board_interaction.dart';
 import 'edu_board_motion.dart';
 
 /// Tactile ruled/grid student scratchpad ("我的演算纸") designed to sit right
@@ -165,7 +165,8 @@ class _EduBoardScratchpadState extends State<EduBoardScratchpad> {
     _ink.cancel();
   }
 
-  void _notifyInkChanged() {
+  void _notifyInkChanged({int? pointerId}) {
+    EduBoardGestureLock.edited(context, componentId: 'scratchpad', pointerId: pointerId);
     final encoded = _ink.encodeJson();
     _lastSyncedJson = encoded;
     widget.onInkChanged?.call(encoded);
@@ -290,7 +291,7 @@ class _EduBoardScratchpadState extends State<EduBoardScratchpad> {
       _inkVersion++;
     });
     if (committed) {
-      _notifyInkChanged();
+      _notifyInkChanged(pointerId: e.pointer);
     }
   }
 
@@ -327,7 +328,7 @@ class _EduBoardScratchpadState extends State<EduBoardScratchpad> {
 
   @override
   Widget build(BuildContext context) {
-    final palette = EduBoardTilePalette.of(widget.surface);
+    final palette = EduBoardTilePalette.forContext(context, widget.surface);
     final disableAnimations = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
     final controls = StylusControlScope.maybeOf(context);
     final content = Listener(
@@ -341,6 +342,7 @@ class _EduBoardScratchpadState extends State<EduBoardScratchpad> {
     );
 
     return EduBoardInteractiveZone(
+      componentId: 'scratchpad',
       child: DecoratedBox(
         decoration: BoxDecoration(
           color: palette.boardBg,

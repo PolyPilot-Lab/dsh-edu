@@ -226,9 +226,7 @@ class EduSprintBar extends StatelessWidget {
                   FractionallySizedBox(
                     alignment: Alignment.centerLeft,
                     widthFactor: state.remainingFraction,
-                    child: ColoredBox(
-                      color: state.paused ? palette.inkMuted : palette.accent.withValues(alpha: 0.72),
-                    ),
+                    child: ColoredBox(color: state.paused ? palette.inkMuted : palette.accent.withValues(alpha: 0.72)),
                   ),
                 ],
               ),
@@ -244,7 +242,7 @@ class EduSprintBar extends StatelessWidget {
                 return Padding(
                   padding: EdgeInsets.symmetric(
                     horizontal: wide ? (tightWide ? 12 : 14) : 12,
-                    vertical: wide ? 9 : 9,
+                    vertical: 9,
                   ),
                   child: wide
                       ? _buildWideLayout(
@@ -393,12 +391,14 @@ class EduSprintBar extends StatelessWidget {
               children: [
                 Flexible(child: _SubjectChip(subject: state.subject, palette: palette)),
                 const SizedBox(width: 7),
-                Text(
-                  '第 ${state.displayIndex} / ${state.totalQuestions} 题',
-                  style: theme.textTheme.labelMedium?.copyWith(
-                    color: palette.inkPrimary,
-                    fontWeight: FontWeight.w700,
-                    fontFeatures: const [FontFeature.tabularFigures()],
+                Flexible(
+                  child: Text(
+                    '第 ${state.displayIndex} / ${state.totalQuestions} 题',
+                    style: theme.textTheme.labelMedium?.copyWith(
+                      color: palette.inkPrimary,
+                      fontWeight: FontWeight.w700,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
                   ),
                 ),
               ],
@@ -416,7 +416,9 @@ class EduSprintBar extends StatelessWidget {
           Row(
             children: [
               if (hasPreview)
-                Expanded(child: _NextPreviewLine(preview: preview, palette: palette))
+                Expanded(
+                  child: _NextPreviewLine(preview: preview, palette: palette),
+                )
               else
                 const Spacer(),
               if (hasTally) ...[
@@ -472,7 +474,7 @@ class EduSprintBar extends StatelessWidget {
               },
         style: OutlinedButton.styleFrom(
           backgroundColor: state.paused ? palette.accentSoft : palette.secondaryBtnBg,
-          foregroundColor: state.paused ? palette.accent : palette.inkPrimary,
+          foregroundColor: state.paused ? palette.onAccentSoft : palette.inkPrimary,
           side: BorderSide(color: state.paused ? palette.accent.withValues(alpha: 0.6) : palette.secondaryBtnBorder),
           minimumSize: Size(0, compact ? 34 : 36),
           padding: EdgeInsets.symmetric(horizontal: compact ? 10 : 12, vertical: 6),
@@ -577,10 +579,7 @@ class _SubjectChip extends StatelessWidget {
       subject,
       maxLines: 1,
       overflow: TextOverflow.ellipsis,
-      style: Theme.of(context).textTheme.labelSmall?.copyWith(
-        color: palette.inkSecondary,
-        fontWeight: FontWeight.w600,
-      ),
+      style: Theme.of(context).textTheme.labelSmall?.copyWith(color: palette.inkSecondary, fontWeight: FontWeight.w600),
     ),
   );
 }
@@ -667,11 +666,7 @@ class _QuietTimerReadout extends StatelessWidget {
 }
 
 class _MasteryTally extends StatelessWidget {
-  const _MasteryTally({
-    required this.independentPassed,
-    required this.assistedCount,
-    required this.palette,
-  });
+  const _MasteryTally({required this.independentPassed, required this.assistedCount, required this.palette});
 
   final int independentPassed;
   final int assistedCount;
@@ -713,9 +708,7 @@ class _NextPreviewLine extends StatelessWidget {
           '下一题预告：$preview',
           maxLines: 1,
           overflow: TextOverflow.ellipsis,
-          style: Theme.of(context).textTheme.labelSmall?.copyWith(
-            color: palette.inkMuted,
-          ),
+          style: Theme.of(context).textTheme.labelSmall?.copyWith(color: palette.inkMuted),
         ),
       ),
     ],

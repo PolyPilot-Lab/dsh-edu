@@ -11,16 +11,21 @@ import 'package:flutter/material.dart';
 import 'package:val_latex_flutter/val_latex_flutter.dart';
 
 import '../../board/edu_board_beats.dart';
+import '../../board/edu_board_choreography.dart';
 import '../../board/edu_board_cue.dart';
 import '../../board/edu_board_ink.dart';
 import '../../board/edu_board_model.dart';
+import '../../board/edu_board_visual_frame.dart';
 import '../../speech/read_aloud.dart';
+import '../chat/dsh_ui/dsh_ui_live.dart' show DshUiQuizState;
 import '../chat/dsh_ui/dsh_ui_model.dart';
+import '../chat/dsh_ui/dsh_ui_plugin_controls.dart' show PluginControlsScope;
 import '../chat/dsh_ui/dsh_ui_widgets.dart';
 import '../chat/render/markdown_body.dart';
 import '../chat/render/markdown_math.dart';
 import '../common/stylus_slider.dart';
 import '../edu/edu_source_viewer_sheet.dart';
+import '../edu/edu_studio_tokens.dart';
 import '../theme/app_icons.dart';
 import '../theme/theme.dart';
 import 'edu_board_handwrite_reveal.dart';
@@ -49,7 +54,9 @@ class EduBoardCard extends StatefulWidget {
     bool writingActive = false,
     this.restingNib = false,
     this.lecturePaused = false,
+    this.explainingPrediction = false,
     this.writeProgressListenable,
+    this.visualFrames,
     this.beatTimeline,
     this.onAnchorsMeasured,
     this.scratchpadController,
@@ -72,6 +79,7 @@ class EduBoardCard extends StatefulWidget {
   final String? boardId;
   final bool active;
   final bool lecturePaused;
+  final bool explainingPrediction;
   final ReadAloudPhase readingPhase;
   final VoidCallback onSelect;
   final VoidCallback onReadStep;
@@ -86,6 +94,7 @@ class EduBoardCard extends StatefulWidget {
   /// Optional per-card progressive writing listenable (`EduBoardWritingNotifier.progressFor(step.id)`)
   /// so only the active card rebuilds during 60/120fps board writing animations.
   final ValueListenable<double>? writeProgressListenable;
+  final ValueListenable<List<EduBoardVisualFrame>>? visualFrames;
 
   /// Optional voice-anchored beat timeline mapping linear [writeProgress] onto
   /// per-slot reveal windows (`title`, `formula`, `body`, `why`, `lab`). When null
@@ -260,31 +269,13 @@ class _EduBoardCardState extends State<EduBoardCard> {
         : (baseTheme.brightness == Brightness.dark ? _lightPaperTheme() : baseTheme);
     final effectiveTheme = _withBoardHandTextTheme(surfaceTheme);
 
-    final listenable = widget.writeProgressListenable;
-    if (listenable != null) {
-      return Theme(
-        data: effectiveTheme,
-        child: EduBoardHandwrittenMathScope(
-          chalk: chalk,
-          child: ValueListenableBuilder<double>(
-            valueListenable: listenable,
-            builder: (context, progress, _) => _buildZone(
-              context,
-              chalk,
-              rawProgress: progress,
-              isWritingActive: progress < 0.999,
-            ),
-          ),
-        ),
-      );
-    }
-
     return Theme(
       data: effectiveTheme,
       child: EduBoardHandwrittenMathScope(
         chalk: chalk,
-        child: Builder(
-          builder: (context) => _buildZone(
+        child: ListenableBuilder(
+          listenable: Listenable.merge([widget.writeProgressListenable, widget.visualFrames]),
+          builder: (context, _) => _buildZone(
             context,
             chalk,
             rawProgress: widget.writeProgress,
@@ -329,8 +320,7 @@ class _EduBoardCardState extends State<EduBoardCard> {
     final hasWhy = step.why != null && step.why!.trim().isNotEmpty;
     final hasInteractive = step.lab != null || embeddedView != null;
     final predict = step.predict;
-    final predictWrapsMedia = predict != null && (hasFormula || hasInteractive);
-    final predictWrapsBodyOnly = predict != null && !predictWrapsMedia && hasBody;
+    final predictWrapsMedia = step.predictionWrapsMedia(hasUi: embeddedView != null);
     final showScratchpad =
         widget.onScratchpadSubmit != null &&
         (step.allowScratchpad || step.kind == EduStepKind.problem || step.kind == EduStepKind.check);
@@ -361,6 +351,15 @@ class _EduBoardCardState extends State<EduBoardCard> {
     var cursor = 0.0;
     double takeSlice(EduBoardBeatSlot slot, double weight) {
       if (weight <= 0 || !revealRunning) return 1.0;
+      // Restart only the answer clock. The student must still be able to
+      // read the question and reset it while the explanation is loading.
+      if (widget.explainingPrediction &&
+          (slot == EduBoardBeatSlot.title ||
+              (predict == null && slot != EduBoardBeatSlot.lab) ||
+              (predictWrapsMedia && slot == EduBoardBeatSlot.body))) {
+        cursor += weight;
+        return 1.0;
+      }
       if (useBeats) {
         final value = beat.progressFor(slot, wp);
         if (value != null) return value;
@@ -388,7 +387,18 @@ class _EduBoardCardState extends State<EduBoardCard> {
       bodyProgress = takeSlice(EduBoardBeatSlot.body, bodyWeight);
     }
     final whyProgress = takeSlice(EduBoardBeatSlot.why, whyWeight);
-    final interactiveProgress = takeSlice(EduBoardBeatSlot.lab, interactiveWeight);
+    // The lecture clock runs independently, even while ink waits on a
+    // spoken beat. Standalone replay draws the visual alongside the ink.
+    final frames = widget.visualFrames?.value.where((frame) => frame.stepId == step.id);
+    final labFrame = frames?.where((frame) => frame.target == EduBoardVisualTarget.lab).firstOrNull;
+    final uiFrame = frames?.where((frame) => frame.target == EduBoardVisualTarget.embeddedUi).firstOrNull;
+    double progressFor(EduBoardVisualFrame? frame) {
+      final progress = frame?.revealProgress ?? wp;
+      return disableAnim && progress > 0 ? 1.0 : progress;
+    }
+    final emphasis = disableAnim ? 0.0 : beat?.labEmphasis(wp) ?? 0.0;
+    final labProgress = progressFor(labFrame);
+    final uiProgress = progressFor(uiFrame);
 
     // Build reusable formula & interactive subtrees so step.predict can wrap them cleanly.
     Widget? formulaWidget;
@@ -479,8 +489,11 @@ class _EduBoardCardState extends State<EduBoardCard> {
     Widget? labWidget;
     if (step.lab case final lab?) {
       final view = EduLabView(
+        key: ValueKey((widget.hostScope, widget.sessionId, widget.boardId, step.id)),
         spec: lab,
-        drawProgress: revealRunning ? interactiveProgress : 1.0,
+        drawProgress: labProgress,
+        emphasis: emphasis,
+        controlledX: labFrame?.parameters?['x'],
         onInteractionReport: widget.onLabInteraction,
         suppressLabPredictGate: step.predict != null,
         predictResponse: widget.predictResponse,
@@ -488,9 +501,7 @@ class _EduBoardCardState extends State<EduBoardCard> {
       );
       labWidget = KeyedSubtree(
         key: _labKey,
-        child: revealRunning
-            ? Opacity(opacity: (interactiveProgress * 4.0).clamp(0.0, 1.0), child: view)
-            : view,
+        child: view,
       );
     }
 
@@ -504,15 +515,22 @@ class _EduBoardCardState extends State<EduBoardCard> {
         uiJson: uiJson!,
       );
       final uiChild = EduBoardInteractiveZone(
+        componentId: EduBoardVisualTarget.embeddedUi.name,
         child: DshUiCard(
           key: ValueKey(uiMemoryKey),
           view: embeddedView,
           memoryKey: uiMemoryKey,
+          trailing: embeddedView.live == null ? null : const _LiveEditObserver(),
         ),
       );
       embeddedUiWidget = KeyedSubtree(
         key: step.lab == null ? _labKey : null,
-        child: revealRunning ? Opacity(opacity: interactiveProgress, child: uiChild) : uiChild,
+        child: EduBoardVisualStage(
+          progress: uiProgress,
+          emphasis: emphasis,
+          target: EduBoardVisualTarget.embeddedUi,
+          child: uiChild,
+        ),
       );
     }
 
@@ -561,12 +579,42 @@ class _EduBoardCardState extends State<EduBoardCard> {
       );
     }
 
+    Widget? whyBelowBody;
+    if (step.why case final why? when why.trim().isNotEmpty && !whyUnderFormula) {
+      whyBelowBody = EduBoardHandwriteReveal(
+        progress: whyProgress,
+        restingNib: resting,
+        lineHeight: 18.0,
+        showNib: showPenFrontier,
+        nibColor: badgeColor,
+        chalk: chalk,
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Icon(AppIcons.tip, size: 14, color: colors.textTertiary),
+            const SizedBox(width: 6),
+            Expanded(
+              child: Text(
+                why,
+                style: AppType.boardHandStyle(
+                  size: 13.5,
+                  weight: FontWeight.w500,
+                  height: 1.42,
+                  color: scheme.onSurfaceVariant,
+                ),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
     EduSourceSnippet? sourceSnippet;
     if (step.sourceRef case final sourceRef?) {
       final trimmedQuote = sourceRef.quote?.trim();
       final pageText = (trimmedQuote != null && trimmedQuote.isNotEmpty)
           ? trimmedQuote
-          : (hasBody ? step.body.trim() : step.title);
+          : (hasBody && !step.protectsBody(hasUi: embeddedView != null) ? step.body.trim() : step.title);
       final highlightQuery = (trimmedQuote != null && trimmedQuote.isNotEmpty)
           ? trimmedQuote.split('\n').first.trim()
           : null;
@@ -585,7 +633,7 @@ class _EduBoardCardState extends State<EduBoardCard> {
     final isSticky = step.kind == EduStepKind.hint || step.kind == EduStepKind.note;
     final zoneFill = isSticky
         ? (chalk
-              ? const Color(0xFF21372F).withValues(alpha: 0.72)
+              ? scheme.surfaceContainerLow.withValues(alpha: 0.72)
               : const Color(0xFFFFFDF5).withValues(alpha: 0.86))
         : Colors.transparent;
     final sheetBorder = badgeColor.withValues(alpha: chalk ? 0.34 : 0.26);
@@ -715,8 +763,8 @@ class _EduBoardCardState extends State<EduBoardCard> {
                     ),
                   ],
 
-                  if (predictWrapsMedia) ...[
-                    if (bodyWidget != null) ...[
+                  if (predict != null) ...[
+                    if (predictWrapsMedia && bodyWidget != null) ...[
                       const SizedBox(height: 8),
                       bodyWidget,
                     ],
@@ -735,10 +783,15 @@ class _EduBoardCardState extends State<EduBoardCard> {
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         mainAxisSize: MainAxisSize.min,
                         children: [
+                          if (!predictWrapsMedia) ?bodyWidget,
                           ?formulaWidget,
                           if (whyUnderFormulaWidget != null) ...[
                             const SizedBox(height: 3),
                             whyUnderFormulaWidget,
+                          ],
+                          if (whyBelowBody != null) ...[
+                            const SizedBox(height: 7),
+                            whyBelowBody,
                           ],
                           if (labWidget != null) ...[
                             if (formulaWidget != null) const SizedBox(height: 9),
@@ -769,56 +822,13 @@ class _EduBoardCardState extends State<EduBoardCard> {
                     // Step body (native Markdown + inline LaTeX)
                     if (bodyWidget != null) ...[
                       const SizedBox(height: 8),
-                      if (predictWrapsBodyOnly)
-                        EduPredictGateCard(
-                          key: ValueKey('edu-card-predict-${step.id}'),
-                          challenge: predict,
-                          response: widget.predictResponse,
-                          onRevealedChanged: widget.onPredictUnlockedChanged,
-                          onPicked: (idx) {
-                            widget.onLabInteraction?.call(
-                              '先猜后看：选择了「${predict.options[idx]}」',
-                            );
-                          },
-                          child: bodyWidget,
-                        )
-                      else
-                        bodyWidget,
+                      bodyWidget,
                     ],
-                  ],
+                    if (whyBelowBody != null) ...[
+                      const SizedBox(height: 7),
+                      whyBelowBody,
+                    ],
 
-                  // Derivation reason when no formula is present: tip row after the body.
-                  if (step.why case final why? when why.trim().isNotEmpty && !whyUnderFormula) ...[
-                    const SizedBox(height: 7),
-                    EduBoardHandwriteReveal(
-                      progress: whyProgress,
-                      restingNib: resting,
-                      lineHeight: 18.0,
-                      showNib: showPenFrontier,
-                      nibColor: badgeColor,
-                      chalk: chalk,
-                      child: Row(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Icon(AppIcons.tip, size: 14, color: colors.textTertiary),
-                          const SizedBox(width: 6),
-                          Expanded(
-                            child: Text(
-                              why,
-                              style: AppType.boardHandStyle(
-                                size: 13.5,
-                                weight: FontWeight.w500,
-                                height: 1.42,
-                                color: scheme.onSurfaceVariant,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
-
-                  if (!predictWrapsMedia) ...[
                     // Native movable math/physics/humanities lab
                     if (labWidget != null) ...[
                       const SizedBox(height: 9),
@@ -889,19 +899,22 @@ class _EduBoardCardState extends State<EduBoardCard> {
       ),
     );
 
-    // Waiting for speech is a visibility gate, independent of motion preferences.
-    // Retain geometry for camera targeting without exposing controls or semantics.
+    // An already-visible prediction must not disappear at the start of its
+    // explanation. Other voice-held cards retain only their layout geometry.
+    final visible = rawProgress > 0 ||
+        widget.explainingPrediction ||
+        (hasInteractive && (frames?.any((frame) => frame.revealProgress > 0) ?? false));
     final gatedCard = Stack(
       clipBehavior: Clip.none,
       children: [
         Visibility(
-          visible: rawProgress > 0,
+          visible: visible,
           maintainState: true,
           maintainAnimation: true,
           maintainSize: true,
           child: cardContent,
         ),
-        if (active && widget.lecturePaused && rawProgress == 0)
+        if (active && widget.lecturePaused && !visible)
           Positioned.fill(
             child: Center(
               child: Text(
@@ -933,6 +946,50 @@ class _EduBoardCardState extends State<EduBoardCard> {
             ),
     );
   }
+}
+
+/// Observe the existing live host from inside its inherited scopes. A tap
+/// on whitespace or a static chart is not evidence of a learner edit.
+class _LiveEditObserver extends StatefulWidget {
+  const _LiveEditObserver();
+
+  @override
+  State<_LiveEditObserver> createState() => _LiveEditObserverState();
+}
+
+class _LiveEditObserverState extends State<_LiveEditObserver> {
+  Listenable? _changes;
+
+  late VoidCallback _edited;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _changes?.removeListener(_edited);
+    final controls = PluginControlsScope.maybeOf(context);
+    final quiz = DshUiQuizState.maybeOf(context);
+    var drafts = controls?.draftValues;
+    var picks = quiz?.picks;
+    _edited = () {
+      // Validation, busy status and delayed acknowledgements also notify.
+      final nextDrafts = controls?.draftValues;
+      final nextPicks = quiz?.picks;
+      if (mapEquals(drafts, nextDrafts) && mapEquals(picks, nextPicks)) return;
+      drafts = nextDrafts;
+      picks = nextPicks;
+      EduBoardGestureLock.edited(context, componentId: EduBoardVisualTarget.embeddedUi.name);
+    };
+    _changes = Listenable.merge([controls, quiz])..addListener(_edited);
+  }
+
+  @override
+  void dispose() {
+    _changes?.removeListener(_edited);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => const SizedBox.shrink();
 }
 
 /// Auto-fitting display formula for board cards: stays full display size when
@@ -1011,6 +1068,7 @@ ThemeData? _cachedDarkBaseTheme;
 ThemeData _darkBaseTheme() => _cachedDarkBaseTheme ??= buildDarkTheme();
 
 ThemeData _chalkThemeFrom(ThemeData base) {
+  if (base.extension<EduStudioPalette>()?.isDark == true) return base;
   final darkScheme = ColorScheme.dark(
     primary: const Color(0xFF7CC4FF),
     onPrimary: const Color(0xFF10201A),

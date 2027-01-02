@@ -58,7 +58,13 @@ class DshUiLiveInput extends StatelessWidget {
     void change(Object? next) => controller?.edit(node, next);
     final error = node.bind == null ? null : controller?.errors[node.bind];
     final Widget body = switch (node.kind) {
-      'slider' => _LiveSlider(node: node, value: _number(value, node.min), onChanged: enabled ? change : null),
+      'slider' => _LiveSlider(
+        node: node,
+        value: _number(value, node.min),
+        onChanged: enabled ? change : null,
+        onInteractionStart: enabled ? (v) => controller?.notifyInteractionStart(node, v) : null,
+        onInteractionEnd: enabled ? () => controller?.notifyInteractionEnd(node) : null,
+      ),
       'stepper' => _LiveStepper(node: node, value: _number(value, node.min), onChanged: enabled ? change : null),
       'segmented' => _LiveSegmented(node: node, value: value, onChanged: enabled ? change : null),
       'chips' => _LiveChips(node: node, value: value, onChanged: enabled ? change : null),
@@ -82,11 +88,19 @@ TextStyle _labelStyle(BuildContext context) =>
 // ───────────────────────── slider ─────────────────────────
 
 class _LiveSlider extends StatefulWidget {
-  const _LiveSlider({required this.node, required this.value, required this.onChanged});
+  const _LiveSlider({
+    required this.node,
+    required this.value,
+    required this.onChanged,
+    this.onInteractionStart,
+    this.onInteractionEnd,
+  });
 
   final DshUiInput node;
   final double value;
   final ValueChanged<Object?>? onChanged;
+  final ValueChanged<double>? onInteractionStart;
+  final VoidCallback? onInteractionEnd;
 
   @override
   State<_LiveSlider> createState() => _LiveSliderState();
@@ -94,6 +108,7 @@ class _LiveSlider extends StatefulWidget {
 
 class _LiveSliderState extends State<_LiveSlider> {
   bool _held = false;
+  int? _lastTick;
 
   @override
   Widget build(BuildContext context) {
@@ -104,6 +119,7 @@ class _LiveSliderState extends State<_LiveSlider> {
     final dark = theme.brightness == Brightness.dark;
     final value = widget.value.clamp(node.min, node.max);
     final divisions = ((node.max - node.min) / node.step).round().clamp(1, 1000);
+    int tick(double v) => ((v - node.min) / (node.max - node.min) * divisions).round();
     final shown = dshUiLiveNumber(node, value);
     final duration = AppMotion.of(context, AppMotion.quick);
     final edge = theme.textTheme.labelSmall!.copyWith(color: dsh.textTertiary, fontSize: 11);
@@ -164,12 +180,24 @@ class _LiveSliderState extends State<_LiveSlider> {
                 divisions: divisions,
                 padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 14),
                 semanticFormatterCallback: (v) => '${node.label}: ${dshUiLiveNumber(node, v)}',
-                onChangeStart: (_) => setState(() => _held = true),
-                onChangeEnd: (_) => setState(() => _held = false),
+                onChangeStart: (v) {
+                  setState(() => _held = true);
+                  _lastTick = tick(value);
+                  widget.onInteractionStart?.call(value);
+                },
+                onChangeEnd: (_) {
+                  setState(() => _held = false);
+                  _lastTick = null;
+                  widget.onInteractionEnd?.call();
+                },
                 onChanged: widget.onChanged == null
                     ? null
                     : (v) {
-                        if (v != value) Feel.detent();
+                        // Stylus and touch conversions can differ by a few ulps.
+                        final next = tick(v);
+                        if (next == (_lastTick ?? tick(value))) return;
+                        if (_held) _lastTick = next;
+                        Feel.detent();
                         widget.onChanged!(v);
                       },
               ),

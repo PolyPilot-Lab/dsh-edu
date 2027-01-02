@@ -1,5 +1,7 @@
+import 'dart:convert';
 import 'dart:io';
 
+import 'package:dsh_app/board/edu_board_model.dart';
 import 'package:dsh_app/runtime/runtime_bridge.dart';
 import 'package:dsh_app/runtime/runtime_state.dart';
 import 'package:dsh_app/state/android_features.dart';
@@ -13,6 +15,28 @@ import 'support.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  test('both bundled board guides give parseable signal and closed-book examples', () async {
+    for (final name in [eduSkillName, eduBoardSkillName]) {
+      final doc = (await loadUiSkillBundle(null, name)).files['SKILL.md']!;
+      final samples = RegExp(r'`(\{[^\n`]*\})`').allMatches(doc).map((m) => m[1]!);
+      final labJson = samples.firstWhere((s) => s.startsWith('{"type":"signal_wave"'));
+      final lab = jsonDecode(labJson) as Map<String, dynamic>;
+      final signal = EduLabSpec.tryParse(lab) as EduLabSignalWave;
+      expect(signal.spec.mode.name, lab['mode']);
+      expect(signal.spec.waveform.name, lab['waveform']);
+      expect(signal.spec.harmonics, lab['harmonics']);
+
+      final stepJson = samples.firstWhere((s) => s.startsWith('{"kind":"check","closedBook"'));
+      final docStep = parseEduBoardMap({'steps': [jsonDecode(stepJson)]})!.steps.single;
+      expect(docStep.kind, EduStepKind.check);
+      final quiz = docStep.closedBook!;
+      expect(quiz.kind, 'choice');
+      expect(quiz.options, hasLength(3));
+      expect(quiz.correctOptionIndex, 1);
+      expect(doc, contains('grep'));
+    }
+  });
 
   for (final os in ['android', 'ios', 'ohos']) {
     for (final edu in [true, false]) {

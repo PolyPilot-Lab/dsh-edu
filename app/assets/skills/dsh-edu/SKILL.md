@@ -134,13 +134,14 @@ node "$DSH_HOME/skills/dsh-edu/scripts/ledger.mjs" missing --key "<科目/题号
 
 除经典多项式/向量实验（`tangent`、`integral`、`vector_plane`）外，按学科优先选用以下**通用可动实验**：
 - **`expr_calculus`**（微积分通用解析式实验）：`mode`: `"tangent"` | `"integral"` | `"taylor"`；传任意表达式 `expr`（如 `"sin(x)+0.5*x^2"`、`exp(-x^2)`）及 `at` / `lower` / `upper` / `order`（泰勒阶数）。
-- **`signal_wave`**（信号与系统 / 物理波动）：`mode`: `"fourier"`（谐波叠加合成方波/锯齿波）| `"sampling"`（采样率与混叠直觉）| `"convolution"`（滑窗卷积面积演示）。
+- **`signal_wave`（波形实验）**：傅里叶合成的 `lab` 示例为 `{"type":"signal_wave","mode":"fourier","waveform":"square","harmonics":5}`。`waveform` 可选 `"square"`、`"sawtooth"`、`"triangle"`，`harmonics` 取 1–15 的整数。采样与混叠用 `"mode":"sampling"`，按界面范围设置 `fSignal`（0.5–8 Hz）和 `fSample`（1–20 Hz）。滑窗卷积用 `"mode":"convolution"`，`kernelA`、`kernelB` 可选 `"rect"`、`"tri"`、`"exp"`，`initialShift` 取 −4 到 4。
 - **`probability_area`**（概率统计 / 机器学习直觉）：`mode`: `"bayes"`（先验 × 似然的面积矩形直观更新）| `"distribution"`（正态/二项等分布均值方差与区间概率面积）。
 - **`matrix_steps`**（线性代数逐步变换）：高斯消元初等行变换、秩与主元逐步高亮，或特征值/矩阵乘法联动演示。
 - **`concept_map`**（全学科概念图谱，适合法学/经管/历史/生物/计网/操作系统）：交互式概念节点 `nodes` 与因果/包含/对比连边 `edges`，点选节点展开辨析要点。
 - **`cloze_recall`**（主动回忆挖空卡，适合定理/法条/名词/论述背诵）：把关键条件或术语挖空，让学生先想再逐空揭晓自检（不替代论述题原页二选一自核）。
 - **`predict`（「先猜后看」预测门槛）**：在直觉容易出错的实验或推导步上加可选 `"predict": {"prompt","options","answerIndex","explain"}`，鼓励学生先猜趋势、符号或结论，再揭晓曲线或推导结果，变被动观看为主动思考。
-- **嵌入通用 `ui` 与排版规范**：任意步骤也可附 `"ui": {...}`（标准 `dsh-ui` v2 交互卡，`plot.marks` 引用参数变量须写公式对象 `{"x":{"=":"a"},"y":{"=":"a*a"}}`，按曲线 `name` 区分不硬写颜色名）。`formula` 仅写纯数学 LaTeX（勿在 `\text{...}` 内写中文，中文放 `body`），单行简洁防截断。
+- **`closedBook`（闭卷复测）**：在检验步骤提供新题，例如 `{"kind":"check","closedBook":{"stem":"题干","kind":"choice","options":["选项A","选项B","选项C"],"correctOptionIndex":1,"hint":"一步提示"}}`。学生点击「闭卷复测」后进入答题界面。选择题给 2–6 个选项，`correctOptionIndex` 从 0 开始。计算题用 `"kind":"calculation"` 并给出 `expectedAnswer`，论述题用 `"kind":"essay"` 并给出 `referencePoints`。只有无提示、未看答案且独立答对的客观题才可能计入「独立过」，论述题仅记录自评。**不要在可见板书或旁白中透露复测答案。**
+- **嵌入通用 `ui` 与排版规范**：任意步骤也可附 `"ui": {...}`（标准 `dsh-ui` v2 交互卡，`plot.marks` 引用参数变量须写公式对象 `{"x":{"=":"a"},"y":{"=":"a*a"}}`，按曲线 `name` 区分不硬写颜色名）。`formula` 仅写纯数学 LaTeX（勿在 `\text{...}` 内写中文，中文放 `body`），单行简洁防截断。以上是常用字段，未列明的可选字段可省略。**严禁为核对白板 JSON 字段规范而运行终端 `grep` 或本机命令**。
 
 ### 白板实时追问与动态教学批注（`dsh-board-cue` 围栏）
 

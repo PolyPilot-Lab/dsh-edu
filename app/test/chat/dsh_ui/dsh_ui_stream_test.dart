@@ -110,7 +110,12 @@ void main() {
           Scaffold(
             body: SingleChildScrollView(
               padding: const EdgeInsets.all(16),
-              child: DshUiBlock(source: source, streaming: !closed, closed: closed),
+              child: DshUiScope(
+                sessionId: 'stream-session',
+                messageId: 'stream-message',
+                state: DshUiState.running,
+                child: DshUiBlock(source: source, streaming: !closed, closed: closed),
+              ),
             ),
           ),
         ),

@@ -1,5 +1,7 @@
 // Wire-level checks shared by board and beat cues. The Dart renderers own
 // expression evaluation, numeric lab invariants and component layout.
+import { hasStemLab } from "./stem-contract.mjs";
+
 const isMap = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 const text = (value) => typeof value === "string" ? value.trim() : "";
 const list = (value) => Array.isArray(value) ? value : [];
@@ -93,6 +95,17 @@ export function resolveUiTemplate(ui) {
     if (Array.isArray(value)) return value.map((v) => visit(v, depth + 1));
     if (!isMap(value)) return value;
     if (typeof value.$ === "string" && Object.keys(value).length === 1) return lookup(value.$);
+    // Unwrap provider array envelopes in the template, never in data
+    // returned by a binding. Preserve objects that have additional keys.
+    if (Object.hasOwn(value, "item") && Object.keys(value).length === 1) {
+      let inner = value.item;
+      let level = depth + 1;
+      while (level < 64 && isMap(inner) && Object.hasOwn(inner, "item") && Object.keys(inner).length === 1) {
+        inner = inner.item;
+        level++;
+      }
+      if (Array.isArray(inner)) return visit(inner, level);
+    }
     if (Object.hasOwn(value, "=") && Object.keys(value).every((key) =>
       ["=", "digits", "prefix", "suffix"].includes(key))) {
       if (!text(value["="])) return null;
@@ -104,7 +117,7 @@ export function resolveUiTemplate(ui) {
     }
     const path = inputPath(value);
     const resolved = Object.fromEntries(Object.entries(value)
-      .filter(([key]) => key !== "data" && key !== "calc")
+      .filter(([key]) => depth > 0 || (key !== "data" && key !== "calc"))
       .map(([key, v]) => [key, key === "type" ? v : visit(v, depth + 1)]));
     // The live renderer also binds inputs whose template omits a value.
     if (path) resolved.value = lookup("data." + path.join("."));
@@ -165,13 +178,13 @@ function hasLab(lab) {
         (text(s.blank ?? s.cloze) || ((s.isBlank === true || s.is_blank === true) && text(s.text))));
     }
     default:
-      return false;
+      return hasStemLab(lab);
   }
 }
 
-// EduBoardStep.uiJson is derived from a wire `ui` map, never from a
-// `uiJson` field. A map keeps a step in the model even if its root cannot
-// produce a DshUiCard. Check the v1/v2 catalog separately for visual credit.
+// Only a structurally usable card can keep a UI-only step or back a cue.
+// The raw-content checks in verify.mjs still inspect both fields, even
+// when one is shadowed by the other or the board drops the step.
 const UI_TYPES = new Set([
   "stack", "row", "text", "metric", "chart", "compare", "steps", "callout", "options", "confirm",
   "list", "keyValue", "progress", "table", "textField", "number", "stepper", "toggle", "slider", "select",
@@ -179,10 +192,89 @@ const UI_TYPES = new Set([
   "timeline", "grid", "badge", "tag", "codeBlock", "divider", "spacer", "plot", "quiz", "timer", "countdown", "checklist",
 ]);
 
-function hasUiRoot(ui) {
-  if (!isMap(ui) || !UI_TYPES.has(ui.type)) return false;
-  if (ui.type === "text") return typeof ui.text === "string" || numericSlot(ui.text) || typeof ui.text === "boolean";
-  if (ui.type === "stack" || ui.type === "row") return list(ui.children).some(hasUiRoot);
+function hasBoardUi(step) {
+  // parseEduBoardUiJson decodes at most once. An explicit invalid ui
+  // must not fall through to an older uiJson.
+  let ui = step.ui ?? step.uiJson;
+  if (typeof ui === "string") {
+    try {
+      ui = JSON.parse(ui);
+    } catch {
+      return false;
+    }
+  }
+  if (!isMap(ui) || Buffer.byteLength(JSON.stringify(ui)) > 16384) return false;
+  return hasUiRoot(resolveUiTemplate(ui), { remaining: 80 }, 1);
+}
+
+const displayScalar = (v) => typeof v === "string" || numericSlot(v) || typeof v === "boolean";
+const chartNumber = (v) => numericSlot(v) || (!!text(v) && Number.isFinite(Number(v)));
+
+function hasChartData(ui) {
+  const payload = (value) => isMap(value) || list(value).length > 0;
+  switch (ui.kind) {
+    case "gauge": case "meter": case "dial":
+      return chartNumber(ui.value ?? list(ui.values)[0]);
+    case "scatter": case "bubble": case "points":
+      return payload(ui.series ?? ui.points);
+    case "heatmap": case "heat": case "calendar": case "matrix":
+      return payload(ui.values ?? ui.data ?? ui.matrix);
+    case "gantt": case "timeline": case "schedule": case "roadmap":
+      return payload(ui.tasks ?? ui.items ?? ui.data ?? ui.series);
+    case "funnel": case "waterfall": case "bridge":
+      return payload(ui.stages ?? ui.steps ?? ui.data ?? ui.items ?? ui.values ?? ui.series);
+    case "boxplot": case "box": case "boxPlot": case "whisker":
+      return payload(ui.boxes ?? ui.series ?? ui.groups ?? ui.data ?? ui.values);
+    case "candlestick": case "candle": case "kline": case "ohlc":
+      return payload(ui.candles ?? ui.data ?? ui.ohlc ?? ui.series ?? ui.values);
+    default: {
+      const count = list(ui.categories).length;
+      if (!count) return false;
+      const series = ui.series ?? ui.values;
+      const containsNumber = (values) => list(values).slice(0, count).some(chartNumber);
+      if (isMap(series)) return containsNumber(series.values);
+      if (list(series).every((item) => item == null || typeof item === "string" || numericSlot(item))) {
+        return containsNumber(series);
+      }
+      return list(series).some((s) => containsNumber(isMap(s) ? s.values : s));
+    }
+  }
+}
+
+// Use the live renderer's upper bounds. Invalid children still consume
+// slots, and a valid sibling can keep a mixed layout visible.
+function hasUiRoot(ui, budget, depth) {
+  if (--budget.remaining < 0 || depth > 8 || !isMap(ui) || !UI_TYPES.has(ui.type)) return false;
+  if (ui.type === "text" || ui.type === "callout") return displayScalar(ui.text);
+  if (ui.type === "metric") return displayScalar(ui.label) && displayScalar(ui.value);
+  if (ui.type === "chart") return hasChartData(ui);
+  if (["steps", "compare", "list", "keyValue"].includes(ui.type)) return list(ui.items).length > 0;
+  if (ui.type === "table") return list(ui.columns).length > 0 && list(ui.rows).length > 0;
+  if (ui.type === "options") return list(ui.options).length > 0;
+  if (ui.type === "quiz") {
+    const prompt = ui.question ?? ui.text ?? ui.title;
+    return displayScalar(prompt) && String(prompt).trim().length > 0 &&
+      list(ui.options).filter((o) => displayScalar(isMap(o) ? o.label : o)).length >= 2;
+  }
+  if (["tabs", "accordion", "carousel", "timeline"].includes(ui.type)) {
+    let hasHeader = false, hasChildren = false;
+    for (const item of list(ui.items).slice(0, ui.type === "timeline" ? 24 : 8)) {
+      if (budget.remaining <= 0) break;
+      if (typeof item?.label !== "string" || !item.label.length) continue;
+      budget.remaining--;
+      hasHeader = true;
+      const children = item.children ?? [];
+      if (!Array.isArray(children)) hasChildren = true;
+      for (const child of list(children).slice(0, 24)) {
+        hasChildren = true;
+        if (hasUiRoot(child, budget, depth + 1)) return true;
+      }
+    }
+    return hasHeader && !hasChildren;
+  }
+  if (["stack", "row", "grid", "form", "collapsible"].includes(ui.type)) {
+    return list(ui.children).slice(0, 24).some((child) => hasUiRoot(child, budget, depth + 1));
+  }
   if (ui.type === "plot") {
     const xy = (p) => isMap(p) && numericSlot(p.x) && numericSlot(p.y);
     if (list(ui.points).some((p) => xy(p) || (Array.isArray(p) && p.length === 2 && p.every(numericSlot))) ||
@@ -195,9 +287,9 @@ function hasUiRoot(ui) {
   return true;
 }
 
-function hasStepContent(step, validLab) {
+function hasStepContent(step, hasVisual) {
   const check = step.closedBook ?? step.closed_book ?? step.retest;
-  return text(step.body ?? step.text) || text(step.formula ?? step.latex) || validLab || isMap(step.ui) ||
+  return text(step.body ?? step.text) || text(step.formula ?? step.latex) || hasVisual ||
     (isMap(check) && text(check.stem ?? check.question ?? check.prompt ?? check.problem));
 }
 
@@ -226,9 +318,10 @@ export function collectBoardStructure(board) {
         while (seen.has(id)) id = `${columnId}_s${visualsById.size + 1}_${suffix++}`;
       }
       seen.add(id);
-      if (!hasStepContent(step, entry.validLab)) continue;
+      const hasVisual = entry.validLab || hasBoardUi(step);
+      if (!hasStepContent(step, hasVisual)) continue;
       entry.stepId = id;
-      visualsById.set(id, entry.validLab || hasUiRoot(resolveUiTemplate(step.ui)));
+      visualsById.set(id, hasVisual);
       columnIds.add(columnId);
     }
   }

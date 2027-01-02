@@ -2,6 +2,136 @@
 
 每个版本先中文、后英文。发版时把对应版本的正文（不含版本标题）作为 Release 正文，见 `docs/release.md`。
 
+## 0.7.0-alpha · 2027-01-02
+
+[English](#english) · [Android APK](https://github.com/PolyPilot-Lab/dsh-edu/releases/download/v0.7.0-alpha/DSH-EDU-0.7.0-alpha-android-arm64.apk) · [macOS ZIP](https://github.com/PolyPilot-Lab/dsh-edu/releases/download/v0.7.0-alpha/DSH-EDU-0.7.0-alpha-macos-arm64.zip) · [SHA-256](https://github.com/PolyPilot-Lab/dsh-edu/releases/download/v0.7.0-alpha/SHA256SUMS.txt)
+
+### 中文
+
+DSH-EDU v0.7.0-alpha 将**动态几何、算法、物理与电路、化学**四类交互实验带入讲解白板。学生可以在推导过程中动手验证猜想，老师可以用同一块白板制作课堂练习和课后复习稿。
+
+#### 移动一个顶点，三角形的面积一定会变吗？
+
+在动态几何实验中打开「高线」，保持底边 AB 不动，把顶点 C 水平向右拖两格。哪些读数变了？如果再把 C 向上拖一格，结果会有什么不同？
+
+![动态几何实验对照。顶点 C 水平右移两格后，角 A 从 59° 变为 45°，面积仍为 15。](https://raw.githubusercontent.com/PolyPilot-Lab/dsh-edu/5d17296f23e5fd36c8cecb933c929f783205de28/docs/assets/edu-geometry-equal-area.png)
+
+*图中 ∠A 从 59° 变为 45°。底边长仍为 6，对应的高仍为 5，所以两个三角形的面积都是 15。*
+
+**更多随堂实验**　当讲解步骤包含以下实验时，学生可以直接在白板上操作。
+
+- **算法**　冒泡排序中，先判断相邻两项会不会交换，再点「下一步」，对照数组变化和高亮的伪代码。也可以逐步追踪二分查找和网格最短路径。
+- **物理与电路**　增大斜面倾角，找出物体开始下滑的临界角。也可以拖动 RC 电路的时间滑块，沿充电曲线读出电容电压和充电百分比。
+- **化学**　逐渐加入滴定剂，对照 pH 曲线和指示剂颜色。在化学平衡实验中调节温度，验证对平衡移动方向的预测。
+
+#### 同一块白板，两份学习单
+
+从当前白板导出 Markdown 或可打印 HTML 时，学习单会跟随板书进度。「先猜一猜」中尚未揭晓的解析不会提前出现在学习单上。
+
+1. **课堂练习**　点「隐迹」隐藏手写解答。如果已经揭晓解析，点「重猜」重新隐藏，再选「导出学习单」。
+2. **课后复习**　完成讲解后点「显迹」，选择「导出可打印 HTML（含矢量笔迹）」，把推导和手写批注一起留给学生。
+
+「隐迹」不会删除原稿。Markdown 按步骤汇总可见批注的笔数和类型。两种格式都保留实验题设，不记录每次拖动的过程。
+
+#### 白板与书架修复
+
+- 用套索圈选公式右侧的编号，也能选中对应公式。讲解时的红圈和箭头会避开编号。
+- 互动卡片按会话和白板分别保存输入，切换白板时不会带入另一道题的作答。
+- 修复部分旧白板在书架上误显示为「0 步」的问题。重新打开可读取的旧白板时会补齐步数，保留原有笔迹与进度。已被覆盖的内容无法通过本次更新恢复。
+
+#### 下载与升级
+
+> 这是公开预发布版，需手动更新。请先备份重要学习记录，下载后对照 `SHA256SUMS.txt` 校验文件。如果签名不匹配，请保留原应用和数据，切勿为安装新版而卸载旧版。
+
+- **Android 8.0+ · arm64-v8a**　构建号 `101020815`。沿用 v0.6.0-alpha 的 Android Debug 签名，仅供侧载测试。
+- **macOS · Apple Silicon**　下载 ZIP 并解压。应用采用本地 ad-hoc 签名，未经 Apple 公证，首次打开可能受到系统限制。
+
+**验证范围**　发布前通过 2,447 项 Flutter 测试，并完成旧版模拟数据迁移和安装包校验。未在 Android 真机上验证覆盖安装，未在 macOS 上进行交互式启动测试。
+
+**隐私与费用**　AI 讲解和批改会将提交的内容发送给所选模型服务商，可能产生费用。请勿提交敏感信息。
+
+[查看 v0.6.0-alpha 至 v0.7.0-alpha 的全部变更](https://github.com/PolyPilot-Lab/dsh-edu/compare/v0.6.0-alpha...v0.7.0-alpha)
+
+### English
+
+DSH-EDU v0.7.0-alpha brings **dynamic geometry, algorithms, physics and circuits, and chemistry** to the teaching whiteboard. Students can test a prediction at the point where it comes up in a lesson. Teachers can turn the same board into a practice sheet and an annotated review copy.
+
+#### Does moving a vertex always change a triangle’s area?
+
+In the geometry lab, turn on the altitudes and keep the horizontal base AB fixed. Drag C two grid squares to the right. Watch the angle and area readings, then try moving C one square up.
+
+[Compare the two triangles](https://raw.githubusercontent.com/PolyPilot-Lab/dsh-edu/5d17296f23e5fd36c8cecb933c929f783205de28/docs/assets/edu-geometry-equal-area.png). Angle A changes from 59° to 45°. The base is still 6 units long and the height is still 5, so both triangles have an area of 15 square units.
+
+**More experiments** — When a step includes one of these labs, students can interact with it on the board.
+
+- **Algorithms** — Will the next two values swap? Make a prediction in bubble sort, then step forward and compare the array with the highlighted line of pseudocode. Binary search and shortest paths on a grid also support step-by-step playback.
+- **Physics and circuits** — Increase the angle of an inclined plane until the block starts to slide. In an RC circuit, move the time slider to read the capacitor voltage and charge percentage along the curve.
+- **Chemistry** — Add titrant and compare the pH curve with the indicator color. In a separate experiment, predict how a temperature change will shift the equilibrium, then test your prediction.
+
+#### One board, two study sheets
+
+Markdown and printable HTML exports from the current board now follow the lesson’s writing progress. Explanations you have yet to reveal in a prediction exercise stay hidden.
+
+1. **For practice**, hide the handwritten solution and export the sheet. If you have already revealed an explanation, reset the prediction first.
+2. **For review**, finish the walkthrough, show the ink again and export printable HTML to include the handwritten annotations as vector graphics.
+
+Hiding ink leaves the original strokes intact. Markdown summarizes visible annotations by step and pen type. Both formats record the initial lab setup without replaying slider or drag movements.
+
+#### Whiteboard and bookshelf fixes
+
+- Lasso an equation number to select its equation. Circles and arrows now leave the number clear.
+- Interactive cards keep answers separate across boards and conversations.
+- Reopening a readable older board can correct a “0 steps” entry on the bookshelf while preserving handwriting and progress. The update cannot recover overwritten content.
+
+#### Installation and upgrade
+
+> This is a public prerelease. Update manually. Back up important study records and verify downloads against `SHA256SUMS.txt`. If the signature does not match, keep the existing app and its data in place.
+
+- **Android 8.0+ · arm64-v8a** — Build `101020815` uses the same Android Debug certificate as v0.6.0-alpha. For sideload testing only.
+- **macOS · Apple Silicon** — Unzip the download. The app is ad-hoc signed and has not been notarized by Apple. Gatekeeper may block the first launch.
+
+**Test coverage** — 2,447 Flutter tests passed. We also checked migration with synthetic records from the previous version and verified both packages. We did not test an in-place upgrade on a physical Android device or an interactive launch on macOS.
+
+**Privacy and costs** — AI tutoring and grading send submitted content to your chosen model provider and may incur charges. Avoid submitting sensitive information.
+
+[Full changelog from v0.6.0-alpha to v0.7.0-alpha](https://github.com/PolyPilot-Lab/dsh-edu/compare/v0.6.0-alpha...v0.7.0-alpha)
+
+## 0.6.0-alpha · 2027-01-02
+
+### 中文
+
+**公开预发布版。** 已安装 v0.5.0-alpha 的用户请先备份重要学习记录，再手动下载对应安装包。教育版不会自动提醒、下载或安装更新。请保留原有应用和数据，遇到签名不匹配时不要先卸载。
+
+#### 这次可以试试
+
+- 首次使用时，先在引导里试写白板，再选择讲解风格和语音偏好。已完成设置的用户可直接回到书桌。
+- 书架可切换列表和网格，支持一次导入多份资料、给科目改名和归档。误删资料可在 5 秒内撤销。
+- 题图可先旋转再裁剪。Android 支持从 PDF 选一页，只截取其中一道题。在 macOS 上可先截屏再导入。
+- 本次练习或讲解可以选「零基础」「懂概念」或「考前速通」，不影响原有的答案遮挡。
+- 选中 AI 回复中的一段文字即可追问或发起白板讲解。在板上圈选内容追问时，可留在当前板面。
+- 白板可随时切换「连着讲」和「一步一停」。公式写完后保留手写样式，语音提供时间信息时，板书会跟随播放进度。
+
+#### 下载与限制
+
+- **Android** 适用于 Android 8.0 及以上的 arm64-v8a 设备。构建号 `101020619`，沿用上一预发布版的 Android Debug 签名，仅供侧载测试。已核对签名及旧数据读写，本次未在 Android 真机上实测覆盖安装。
+- **macOS** 适用于 Apple Silicon，解压 ZIP 后使用。本地 ad-hoc 签名，未经 Apple 公证，系统可能阻止首次打开。
+- 下载后请对照 `SHA256SUMS.txt` 校验。AI 讲解和批改需联网，所选模型服务会收到你发送的内容，可能产生费用。请勿发送敏感资料。
+
+### English
+
+**Public prerelease.** Back up important study records and download the package for your platform manually. The education edition does not prompt for, download, or install updates automatically. If Android reports a signature mismatch, keep your existing app and data in place.
+
+- Try the whiteboard during setup and choose teaching and voice preferences. Returning users who completed setup can go straight to their desk.
+- Switch between list and grid views, import several files into a subject, and rename or archive subjects. Undo material deletion within five seconds.
+- Rotate and crop question images. On Android, select a PDF page and crop a single question. On macOS, import a screenshot instead.
+- Choose a one-off pace for a beginner lesson, worked examples, or exam review. Answer masking stays in place.
+- Select text in an AI reply to ask a follow-up or start a board lesson. Ask about a circled area without leaving the board.
+- Play continuously or pause after each step. Formulas keep their handwritten appearance, and the board follows narration when timing data is available.
+
+**Android 8+ arm64-v8a** uses the same Android Debug signing certificate as the previous prerelease, for sideload testing only. Build `101020619`. Signing continuity and saved data were checked. An in-place upgrade on a physical Android device was not tested this time. **macOS for Apple Silicon** is ad-hoc signed and not notarized. Gatekeeper may block the first launch.
+
+Verify downloads with `SHA256SUMS.txt`. AI tutoring and grading send submitted content to the selected provider and may incur charges. Avoid sensitive data.
+
 ## 0.5.0-alpha · 2027-01-01
 
 ### 中文
