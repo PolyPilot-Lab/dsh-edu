@@ -397,6 +397,15 @@ void main() {
       await tester.tap(find.text('导入资料'));
       await tester.pumpAndSettle();
 
+      // Mastery tier stays hidden until input is attached (progressive disclosure).
+      expect(find.byKey(const ValueKey('edu_mastery_tier_selector')), findsNothing);
+
+      // Attach a photo first, then verify 3 toggleable pacing pills appear.
+      await tester.tap(find.text('图片'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('拍照或选图'));
+      await tester.pumpAndSettle();
+
       expect(find.byKey(const ValueKey('edu_mastery_tier_selector')), findsOneWidget);
       expect(find.text('零基础'), findsOneWidget);
       expect(find.text('懂概念'), findsOneWidget);
@@ -412,14 +421,10 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.textContaining('从直觉讲起'), findsNothing);
 
-      // Re-select zeroBase, attach photo, then tap 查看原页: quickReference must drop masteryTier.
+      // Re-select zeroBase, then tap 查原页: quickReference must drop masteryTier.
       await tester.tap(find.byKey(const ValueKey('edu_mastery_tier_zeroBase')));
       await tester.pumpAndSettle();
-      await tester.ensureVisible(find.text('图片'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('图片'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('查看原页'));
+      await tester.tap(find.text('查原页'));
       await tester.pumpAndSettle();
 
       expect(result, isNotNull);
@@ -461,11 +466,13 @@ void main() {
 
       await tester.enterText(find.byKey(const ValueKey('edu_intake_custom_subject_field')), '高等数学');
       await tester.pumpAndSettle();
-      await tester.tap(find.text('选择试卷或讲义'));
+      await tester.tap(find.byKey(const ValueKey('edu_intake_toggle_optional_upload')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('选择文件'));
       await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey('edu_mastery_tier_selector')), findsNothing);
 
-      await tester.tap(find.text('隐藏答案练习'));
+      await tester.tap(find.text('开始试做'));
       await tester.pumpAndSettle();
       expect(result!.mode, EduIntakeMode.practiceMasked);
       expect(result!.masteryTier, isNull);

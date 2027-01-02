@@ -135,6 +135,7 @@ class _SettingsSearchPageState extends ConsumerState<SettingsSearchPage> {
   void _remember() => unawaited(ref.read(recentSearchesProvider.notifier).add(_field.text));
 
   void _openSpot(SettingSpot spot, {required bool available}) {
+    _focus.unfocus();
     _remember();
     final session = ref.read(currentSessionProvider);
     if (available) {
@@ -160,6 +161,7 @@ class _SettingsSearchPageState extends ConsumerState<SettingsSearchPage> {
   }
 
   void _openFeature(FeatureItem item) {
+    _focus.unfocus();
     _remember();
     final session = ref.read(currentSessionProvider);
     if (item.native case final page?) {
@@ -177,6 +179,7 @@ class _SettingsSearchPageState extends ConsumerState<SettingsSearchPage> {
     final query = _field.text;
     ref.watch(_pluginSpotsProvider); // alive between searches, as before the index
     final desktop = isDesktop;
+    final ohos = ref.watch(operatingSystemProvider) == 'ohos';
     final androidFeatures = !desktop && ref.watch(androidSystemFeaturesProvider);
     final edu = ref.watch(eduEditionProvider);
     List<SearchHit> search({required bool androidFeatures}) => ref
@@ -190,6 +193,7 @@ class _SettingsSearchPageState extends ConsumerState<SettingsSearchPage> {
         )
         .search(query);
     const hiddenEduPages = {
+      SettingsPageId.engine,
       SettingsPageId.phone,
       SettingsPageId.phoneAppRules,
       SettingsPageId.phoneAlwaysAllow,
@@ -246,65 +250,73 @@ class _SettingsSearchPageState extends ConsumerState<SettingsSearchPage> {
       if (spot == null) return true;
       if (hiddenEduPages.contains(spot.page) || hiddenEduSpots.contains(spot)) return false;
       if (spot.opens != null && hiddenEduPages.contains(spot.opens)) return false;
+      if (!ohos && (spot.page == SettingsPageId.voiceReading || spot.opens == SettingsPageId.voiceReading)) {
+        return false;
+      }
       return true;
     }
     final hits = query.trim().isEmpty
         ? const <SearchHit>[]
         : search(androidFeatures: androidFeatures).where(allowedInEdu).toList();
     final session = ref.watch(currentSessionProvider);
-    return AppPage(
-      title: l10n.searchSettingsHint,
-      hero: Padding(
-        padding: const EdgeInsets.fromLTRB(16, 6, 16, 20),
-        child: SearchCapsule(
-          key: const ValueKey('settings-search-field'),
-          controller: _field,
-          focusNode: _focus,
-          autofocus: true,
-          hint: l10n.searchSettingsHint,
-          onChanged: (_) => setState(() {}),
-          onClear: _clear,
+    return PopScope(
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop) _focus.unfocus();
+      },
+      child: AppPage(
+        title: l10n.searchSettingsHint,
+        hero: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 6, 16, 20),
+          child: SearchCapsule(
+            key: const ValueKey('settings-search-field'),
+            controller: _field,
+            focusNode: _focus,
+            autofocus: true,
+            hint: l10n.searchSettingsHint,
+            onChanged: (_) => setState(() {}),
+            onClear: _clear,
+          ),
         ),
-      ),
-      slivers: [
-        SliverList.list(
-          children: [
-            if (query.trim().isEmpty)
-              ..._idle(context)
-            else if (hits.isEmpty)
-              _NoResults(
-                query: query.trim(),
-                notHere: !edu && !desktop && !androidFeatures && search(androidFeatures: true).isNotEmpty,
-              )
-            else ...[
-              for (final (title, group) in [
-                (l10n.commonSettings, hits.where((h) => !h.isFeature).toList()),
-                (l10n.searchFeatures, hits.where((h) => h.isFeature).toList()),
-              ])
-                if (group.isNotEmpty)
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 24),
-                    child: ListPageCard(
-                      title: title,
-                      children: [
-                        for (final hit in group)
-                          if (hit.spot case final spot?)
-                            _SpotResult(hit: hit, spot: spot, onOpen: _openSpot)
-                          else
-                            ListPageRow(
-                              title: hit.feature!.title,
-                              subtitle: [l10n.hubSettingsAllFeatures, hit.section!.title].join(' › '),
-                              onTap: hit.feature!.needsSession && session == null
-                                  ? null
-                                  : () => _openFeature(hit.feature!),
-                            ),
-                      ],
+        slivers: [
+          SliverList.list(
+            children: [
+              if (query.trim().isEmpty)
+                ..._idle(context)
+              else if (hits.isEmpty)
+                _NoResults(
+                  query: query.trim(),
+                  notHere: !edu && !desktop && !androidFeatures && search(androidFeatures: true).isNotEmpty,
+                )
+              else ...[
+                for (final (title, group) in [
+                  (l10n.commonSettings, hits.where((h) => !h.isFeature).toList()),
+                  (l10n.searchFeatures, hits.where((h) => h.isFeature).toList()),
+                ])
+                  if (group.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 24),
+                      child: ListPageCard(
+                        title: title,
+                        children: [
+                          for (final hit in group)
+                            if (hit.spot case final spot?)
+                              _SpotResult(hit: hit, spot: spot, onOpen: _openSpot)
+                            else
+                              ListPageRow(
+                                title: hit.feature!.title,
+                                subtitle: [l10n.hubSettingsAllFeatures, hit.section!.title].join(' › '),
+                                onTap: hit.feature!.needsSession && session == null
+                                    ? null
+                                    : () => _openFeature(hit.feature!),
+                              ),
+                        ],
+                      ),
                     ),
-                  ),
+              ],
             ],
-          ],
-        ),
-      ],
+          ),
+        ],
+      ),
     );
   }
 

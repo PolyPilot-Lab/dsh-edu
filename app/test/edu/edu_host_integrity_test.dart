@@ -5,6 +5,7 @@ import 'package:dsh_app/board/edu_board_model.dart';
 import 'package:dsh_app/board/edu_board_intent.dart';
 import 'package:dsh_app/edu/edu_bookshelf_model.dart';
 import 'package:dsh_app/edu/edu_bookshelf_store.dart';
+import 'package:dsh_app/edu/edu_exam_splitter.dart';
 import 'package:dsh_app/edu/edu_workspace_bridge.dart';
 import 'package:dsh_app/pets/pet_overlay_bridge.dart';
 import 'package:dsh_app/state/attachments.dart';
@@ -14,6 +15,7 @@ import 'package:dsh_app/state/composer_quote.dart';
 import 'package:dsh_app/state/connection_state.dart';
 import 'package:dsh_app/state/draft_store.dart';
 import 'package:dsh_app/state/edu_board_split_state.dart';
+import 'package:dsh_app/state/edu_exam_plan_state.dart';
 import 'package:dsh_app/state/hosts_state.dart';
 import 'package:dsh_app/state/sessions_state.dart';
 import 'package:dsh_app/state/study_ledger_state.dart';
@@ -33,6 +35,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../chat/support/harness.dart';
+import '../support/edu_exam_plan_store.dart';
 
 class _Workspaces extends WorkspacesController {
   @override
@@ -104,6 +107,7 @@ void main() {
         overrides: [
           ...harness.overrides,
           studyLedgerFileProvider.overrideWith((_) => file),
+          eduExamPlanStoreProvider.overrideWithValue(TestExamPlanStore()),
           eduBookshelfProvider.overrideWith(() => _Shelf(paper)),
           workspacesProvider.overrideWith(_Workspaces.new),
           eduBoardArchiveProvider.overrideWithValue(archive),
@@ -157,7 +161,7 @@ void main() {
       unorderedEquals(['数学/试卷.csv·第2题', '数学/试卷.csv·第1题']),
     );
 
-    await tap('送上白板细讲');
+    await tap('白板讲解');
     final prompt = container.read(composerInsertProvider)!.token;
     expect(prompt, contains('加上十'));
     expect(prompt, isNot(contains('秘密解析')));
@@ -576,6 +580,53 @@ void main() {
     await tester.tap(find.text('带入输入框继续复盘'));
     await pumpFrames(tester);
     expect(container.read(draftStoreProvider).drafts['other']?.text.trim(), '另一个会话');
+  });
+
+  testWidgets('desk launches the selected route without ledger retriage or the ordinary two-thirds cap', (tester) async {
+    file.writeAsStringSync(
+      '{"v":1,"items":[{"key":"数学/试卷.csv·第1题","status":"independent_pass"},'
+      '{"key":"数学/试卷.csv·第12题","assisted":true,"status":"assisted_or_gap"}]}',
+    );
+    // 12 two-minute questions = 24m total, exceeding the ordinary 20m (2/3 of 30m) cap
+    // while fitting inside the 24m (80% of 30m) route review budget.
+    final twelveQuestionPaper = EduMaterialRecord(
+      id: 'test-12',
+      fileName: '试卷.csv',
+      format: 'csv',
+      importedAt: '2026-12-31',
+      pages: [
+        EduSourcePageRecord(
+          pageNumber: 1,
+          text: ['题目,答案,解析', for (int i = 1; i <= 12; i++) '计算 $i 加上十的结果是多少？,${10 + i},秘密解析$i'].join('\n'),
+        ),
+      ],
+    );
+    final container = await pump(tester, chat: true, paper: twelveQuestionPaper);
+    await openSetup(tester);
+    for (final key in [
+      'edu-sprint-gauge-entry-strip',
+      'edu-gauge-to-step-2',
+      'edu-gauge-to-step-3',
+      'edu-route-start-sprint-cta',
+      'edu-sprint-duration-30',
+    ]) {
+      final button = find.byKey(ValueKey(key));
+      expect(button, findsOneWidget);
+      await tester.ensureVisible(button);
+      await pumpFrames(tester);
+      await tester.tap(button);
+      await pumpFrames(tester);
+    }
+    final route = container.read(eduExamPlanProvider).planFor('book')!.route!;
+    final sprint = container.read(eduSprintControllerProvider)!;
+    expect(route.reviewBudgetMinutes, 24);
+    expect(sprint.selfTestReserveMinutes, 6);
+    expect(sprint.queue, hasLength(12));
+    expect(sprint.queue.fold<int>(0, (sum, q) => sum + estimateQuestionMinutes(q)), 24);
+    expect(sprint.queue.map((q) => q.id), route.prioritizedQuestionIds);
+    expect(sprint.currentQuestion!.numberLabel, '1');
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump();
   });
 
   testWidgets('quick sprint on the desk joins the imported paper with ledger history', (tester) async {

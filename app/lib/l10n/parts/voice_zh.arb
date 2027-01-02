@@ -4,6 +4,7 @@
   "voiceModeSystem": "系统",
   "voiceModeEngine": "语音模型",
   "voiceModeAutoHint": "有 DeepSeek 账号或 API Key 时用 DeepSeek，否则用语音模型或系统识别",
+  "eduVoiceModeAutoHint": "优先使用高准确度语音识别，离线时自动回退到系统识别",
   "voiceModeSystemHint": "使用手机设置中的识别服务",
   "voiceModeEngineHint": "用引擎里的语音模型识别",
   "voiceRemoteHint": "录音会发到当前远程主机，由主机上的模型或云端服务识别",

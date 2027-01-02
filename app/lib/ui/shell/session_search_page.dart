@@ -22,6 +22,7 @@ import '../../state/sessions_state.dart';
 import '../common/app_sheet.dart';
 import '../common/empty_view.dart';
 import '../common/fade_in.dart';
+import '../common/focus_hygiene.dart';
 import '../common/pressable.dart';
 import '../common/scroll_edge_fade.dart';
 import '../common/side_insets.dart';
@@ -114,6 +115,9 @@ class SessionSearchBar extends ConsumerWidget {
 
 /// Opens the search page; resolves to the picked session id, or null.
 Future<String?> showSessionSearch(BuildContext context, {bool archivedOnly = false}) {
+  // Release any focused composer on the underlying route before pushing so
+  // popping search does not automatically revive the soft keyboard.
+  dismissEditableFocus();
   return Navigator.of(context).push<String>(
     PageRouteBuilder<String>(
       transitionDuration: AppMotion.of(context, AppMotion.standard),
@@ -275,85 +279,90 @@ class _SessionSearchPageState extends ConsumerState<SessionSearchPage> {
     final padding = MediaQuery.paddingOf(context);
     return AnnotatedRegion<SystemUiOverlayStyle>(
       value: dshSystemOverlay(theme.brightness),
-      child: Focus(
-        canRequestFocus: false,
-        skipTraversal: true,
-        onKeyEvent: _handleKey,
-        child: AppBackdrop(
-          child: Scaffold(
-            backgroundColor: Colors.transparent,
-            // A phone on its side: clear of the cutout on both sides.
-            body: SideSafeArea(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  SizedBox(height: padding.top),
-                  BackdropGroup(
-                    child: Padding(
-                      // 12 on both sides, like every page header.
-                      padding: const EdgeInsets.fromLTRB(12, 6, 12, 6),
-                      child: LayoutBuilder(
-                        builder: (context, constraints) {
-                          final back = GlassIconButton(
-                            icon: AppIcons.back,
-                            tooltip: l10n.commonBack,
-                            onPressed: () => Navigator.of(context).maybePop(),
-                          );
-                          final edu = ref.watch(eduEditionProvider);
-                          final english = Localizations.localeOf(context).languageCode == 'en';
-                          final field = _SearchField(
-                            controller: _field,
-                            focusNode: _focus,
-                            onClear: _clear,
-                            onSubmit: isDesktop
-                                ? () {
-                                    if (!_activateHighlighted()) _focus.requestFocus();
-                                  }
-                                : null,
-                            autofocus: !widget.archivedOnly,
-                            hint: widget.archivedOnly
-                                ? l10n.shellArchived
-                                : edu
-                                ? (english ? 'Search subjects, topics & history' : '搜索科目、课题与历史记录')
-                                : null,
-                          );
-                          // Wide: the field over the results' column, centred;
-                          // the back key stays at the edge, like a page's.
-                          if (SessionSearchPage.centresField(constraints.maxWidth + 24)) {
-                            return Stack(
-                              alignment: Alignment.center,
+      child: PopScope(
+        onPopInvokedWithResult: (didPop, _) {
+          if (didPop) _focus.unfocus();
+        },
+        child: Focus(
+          canRequestFocus: false,
+          skipTraversal: true,
+          onKeyEvent: _handleKey,
+          child: AppBackdrop(
+            child: Scaffold(
+              backgroundColor: Colors.transparent,
+              // A phone on its side: clear of the cutout on both sides.
+              body: SideSafeArea(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    SizedBox(height: padding.top),
+                    BackdropGroup(
+                      child: Padding(
+                        // 12 on both sides, like every page header.
+                        padding: const EdgeInsets.fromLTRB(12, 6, 12, 6),
+                        child: LayoutBuilder(
+                          builder: (context, constraints) {
+                            final back = GlassIconButton(
+                              icon: AppIcons.back,
+                              tooltip: l10n.commonBack,
+                              onPressed: () => Navigator.of(context).maybePop(),
+                            );
+                            final edu = ref.watch(eduEditionProvider);
+                            final english = Localizations.localeOf(context).languageCode == 'en';
+                            final field = _SearchField(
+                              controller: _field,
+                              focusNode: _focus,
+                              onClear: _clear,
+                              onSubmit: isDesktop
+                                  ? () {
+                                      if (!_activateHighlighted()) _focus.requestFocus();
+                                    }
+                                  : null,
+                              autofocus: !widget.archivedOnly,
+                              hint: widget.archivedOnly
+                                  ? l10n.shellArchived
+                                  : edu
+                                  ? (english ? 'Search subjects, topics & history' : '搜索科目、课题与历史记录')
+                                  : null,
+                            );
+                            // Wide: the field over the results' column, centred;
+                            // the back key stays at the edge, like a page's.
+                            if (SessionSearchPage.centresField(constraints.maxWidth + 24)) {
+                              return Stack(
+                                alignment: Alignment.center,
+                                children: [
+                                  Align(alignment: Alignment.centerLeft, child: back),
+                                  ConstrainedBox(
+                                    constraints: const BoxConstraints(maxWidth: AppSpace.floatingWidth),
+                                    child: field,
+                                  ),
+                                ],
+                              );
+                            }
+                            return Row(
                               children: [
-                                Align(alignment: Alignment.centerLeft, child: back),
-                                ConstrainedBox(
-                                  constraints: const BoxConstraints(maxWidth: AppSpace.floatingWidth),
-                                  child: field,
-                                ),
+                                back,
+                                const SizedBox(width: 8),
+                                Expanded(child: field),
                               ],
                             );
-                          }
-                          return Row(
-                            children: [
-                              back,
-                              const SizedBox(width: 8),
-                              Expanded(child: field),
-                            ],
-                          );
-                        },
+                          },
+                        ),
                       ),
                     ),
-                  ),
-                  Expanded(
-                    child: ScrollEdgeFade(
-                      child: _SearchBody(
-                        now: widget.now,
-                        archivedOnly: widget.archivedOnly,
-                        highlightedKey: _highlightedKey,
-                        onResults: _syncResults,
-                        onPick: (id) => Navigator.of(context).pop(id),
+                    Expanded(
+                      child: ScrollEdgeFade(
+                        child: _SearchBody(
+                          now: widget.now,
+                          archivedOnly: widget.archivedOnly,
+                          highlightedKey: _highlightedKey,
+                          onResults: _syncResults,
+                          onPick: (id) => Navigator.of(context).pop(id),
+                        ),
                       ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
           ),

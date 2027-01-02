@@ -20634,6 +20634,66 @@ abstract class L10n {
   /// **'证据只放内存、重启即清，新采集会覆盖旧的。仅在手动「让 AI 看诊断」或导出 ZIP 时附带；清除不影响已导出的文件。'**
   String get systemImeMemory;
 
+  /// No description provided for @eduBoardImageAltFallback.
+  ///
+  /// In zh, this message translates to:
+  /// **'白板配图'**
+  String get eduBoardImageAltFallback;
+
+  /// No description provided for @eduBoardImageMissing.
+  ///
+  /// In zh, this message translates to:
+  /// **'本地配图暂不可用'**
+  String get eduBoardImageMissing;
+
+  /// No description provided for @eduBoardImageRefocusNew.
+  ///
+  /// In zh, this message translates to:
+  /// **'聚焦新内容'**
+  String get eduBoardImageRefocusNew;
+
+  /// No description provided for @eduBoardImageRefocus.
+  ///
+  /// In zh, this message translates to:
+  /// **'回到聚焦'**
+  String get eduBoardImageRefocus;
+
+  /// No description provided for @eduBoardImageLightboxTitleFallback.
+  ///
+  /// In zh, this message translates to:
+  /// **'原图预览'**
+  String get eduBoardImageLightboxTitleFallback;
+
+  /// No description provided for @eduBoardImageFocusHighlight.
+  ///
+  /// In zh, this message translates to:
+  /// **'聚焦高亮'**
+  String get eduBoardImageFocusHighlight;
+
+  /// No description provided for @eduBoardImageZoomOut.
+  ///
+  /// In zh, this message translates to:
+  /// **'缩小'**
+  String get eduBoardImageZoomOut;
+
+  /// No description provided for @eduBoardImageZoomIn.
+  ///
+  /// In zh, this message translates to:
+  /// **'放大'**
+  String get eduBoardImageZoomIn;
+
+  /// No description provided for @eduBoardImageResetZoom.
+  ///
+  /// In zh, this message translates to:
+  /// **'重置缩放'**
+  String get eduBoardImageResetZoom;
+
+  /// No description provided for @eduBoardImageFullscreen.
+  ///
+  /// In zh, this message translates to:
+  /// **'全屏缩放查看'**
+  String get eduBoardImageFullscreen;
+
   /// No description provided for @eduSourceRevealOne.
   ///
   /// In zh, this message translates to:
@@ -20649,31 +20709,37 @@ abstract class L10n {
   /// No description provided for @eduSourceOneNotice.
   ///
   /// In zh, this message translates to:
-  /// **'查看答案只会把当前题记为已看。其余题目保持遮挡。'**
+  /// **'查看答案只会把这道题标为已看，其他题的答案仍会遮挡。'**
   String get eduSourceOneNotice;
+
+  /// No description provided for @eduSourceAssistedNotice.
+  ///
+  /// In zh, this message translates to:
+  /// **'查看后本题算受助。'**
+  String get eduSourceAssistedNotice;
 
   /// No description provided for @eduSourceGroupNotice.
   ///
   /// In zh, this message translates to:
-  /// **'无法按题号拆分这组答案。查看后，这份材料里已识别的题目会全部记为已看。'**
+  /// **'这组答案无法按题分开。查看后，这份资料里已识别的题目都会标为已看。'**
   String get eduSourceGroupNotice;
 
   /// No description provided for @eduSourceFileNotice.
   ///
   /// In zh, this message translates to:
-  /// **'无法按题号拆分这组答案。查看后，这份材料会记为已看。'**
+  /// **'这组答案无法按题分开，查看后这份资料会算已看。'**
   String get eduSourceFileNotice;
 
   /// No description provided for @eduSourceSaved.
   ///
   /// In zh, this message translates to:
-  /// **'已记为已看'**
+  /// **'已看'**
   String get eduSourceSaved;
 
   /// No description provided for @eduSourceSaveFailed.
   ///
   /// In zh, this message translates to:
-  /// **'未能保存查看记录，答案仍然遮挡。请重试。'**
+  /// **'记录没存上，答案先保持遮挡，请重试。'**
   String get eduSourceSaveFailed;
 
   /// No description provided for @eduSourceHide.
@@ -28151,6 +28217,36 @@ abstract class L10n {
   /// In zh, this message translates to:
   /// **'隐私与分享'**
   String get hubPrivacy;
+
+  /// No description provided for @eduPrivacyTitle.
+  ///
+  /// In zh, this message translates to:
+  /// **'隐私'**
+  String get eduPrivacyTitle;
+
+  /// No description provided for @eduPrivacyEmptyTitle.
+  ///
+  /// In zh, this message translates to:
+  /// **'学习数据保存在本机'**
+  String get eduPrivacyEmptyTitle;
+
+  /// No description provided for @eduPrivacyEmptyMessage.
+  ///
+  /// In zh, this message translates to:
+  /// **'不收集匿名使用统计。除你主动发送给模型、联网语音识别或微软 Edge 朗读服务的内容外，学习账本、白板存档与密钥均保存在本机。'**
+  String get eduPrivacyEmptyMessage;
+
+  /// No description provided for @eduPrivacyFootnoteWithLog.
+  ///
+  /// In zh, this message translates to:
+  /// **'不收集匿名使用统计；除上方开关与你主动发送给模型、联网语音识别或微软 Edge 朗读服务的内容外，学习账本与白板存档均保存在本机。'**
+  String get eduPrivacyFootnoteWithLog;
+
+  /// No description provided for @eduPrivacyFootnote.
+  ///
+  /// In zh, this message translates to:
+  /// **'不收集匿名使用统计；除你主动发送给模型、联网语音识别或微软 Edge 朗读服务的内容外，学习账本与白板存档均保存在本机。'**
+  String get eduPrivacyFootnote;
 
   /// No description provided for @hubPrivacySharing.
   ///
@@ -48009,7 +48105,7 @@ abstract class L10n {
   /// No description provided for @eduWelcomeTagline.
   ///
   /// In zh, this message translates to:
-  /// **'把防自欺学伴装进口袋'**
+  /// **'把互动白板学伴装进口袋'**
   String get eduWelcomeTagline;
 
   /// No description provided for @shellGetStarted.
@@ -50627,6 +50723,102 @@ abstract class L10n {
   /// In zh, this message translates to:
   /// **'连不上微软 Edge 朗读接口，请检查网络；正式朗读时会自动回退到手机系统朗读'**
   String get eduEdgeTtsOffline;
+
+  /// No description provided for @eduReadingVoiceSection.
+  ///
+  /// In zh, this message translates to:
+  /// **'朗读音色'**
+  String get eduReadingVoiceSection;
+
+  /// No description provided for @eduEdgeTtsFooter.
+  ///
+  /// In zh, this message translates to:
+  /// **'免填 API Key、无需注册；依赖微软 Edge 朗读接口，需联网。断网或限流时自动回退到手机系统朗读。'**
+  String get eduEdgeTtsFooter;
+
+  /// No description provided for @eduVoiceDefault.
+  ///
+  /// In zh, this message translates to:
+  /// **'默认'**
+  String get eduVoiceDefault;
+
+  /// No description provided for @eduVoiceSystemSubtitle.
+  ///
+  /// In zh, this message translates to:
+  /// **'使用本机自带朗读声音，离线可用'**
+  String get eduVoiceSystemSubtitle;
+
+  /// No description provided for @eduVoiceCustomSubtitle.
+  ///
+  /// In zh, this message translates to:
+  /// **'当前已配置的朗读声音'**
+  String get eduVoiceCustomSubtitle;
+
+  /// No description provided for @eduVoiceConfiguredOnline.
+  ///
+  /// In zh, this message translates to:
+  /// **'已配置的在线音色'**
+  String get eduVoiceConfiguredOnline;
+
+  /// No description provided for @eduEdgeVoiceXiaoxiaoName.
+  ///
+  /// In zh, this message translates to:
+  /// **'晓晓'**
+  String get eduEdgeVoiceXiaoxiaoName;
+
+  /// No description provided for @eduEdgeVoiceXiaoxiaoDesc.
+  ///
+  /// In zh, this message translates to:
+  /// **'中文女声'**
+  String get eduEdgeVoiceXiaoxiaoDesc;
+
+  /// No description provided for @eduEdgeVoiceYunxiName.
+  ///
+  /// In zh, this message translates to:
+  /// **'云希'**
+  String get eduEdgeVoiceYunxiName;
+
+  /// No description provided for @eduEdgeVoiceYunxiDesc.
+  ///
+  /// In zh, this message translates to:
+  /// **'中文男声'**
+  String get eduEdgeVoiceYunxiDesc;
+
+  /// No description provided for @eduEdgeVoiceXiaoyiName.
+  ///
+  /// In zh, this message translates to:
+  /// **'晓伊'**
+  String get eduEdgeVoiceXiaoyiName;
+
+  /// No description provided for @eduEdgeVoiceXiaoyiDesc.
+  ///
+  /// In zh, this message translates to:
+  /// **'中文女声'**
+  String get eduEdgeVoiceXiaoyiDesc;
+
+  /// No description provided for @eduEdgeVoiceYunjianName.
+  ///
+  /// In zh, this message translates to:
+  /// **'云健'**
+  String get eduEdgeVoiceYunjianName;
+
+  /// No description provided for @eduEdgeVoiceYunjianDesc.
+  ///
+  /// In zh, this message translates to:
+  /// **'中文沉稳男声'**
+  String get eduEdgeVoiceYunjianDesc;
+
+  /// No description provided for @eduEdgeVoiceAriaName.
+  ///
+  /// In zh, this message translates to:
+  /// **'Aria'**
+  String get eduEdgeVoiceAriaName;
+
+  /// No description provided for @eduEdgeVoiceAriaDesc.
+  ///
+  /// In zh, this message translates to:
+  /// **'英语女声'**
+  String get eduEdgeVoiceAriaDesc;
 
   /// No description provided for @speechVoiceTitle.
   ///
@@ -65323,6 +65515,12 @@ abstract class L10n {
   /// In zh, this message translates to:
   /// **'有 DeepSeek 账号或 API Key 时用 DeepSeek，否则用语音模型或系统识别'**
   String get voiceModeAutoHint;
+
+  /// No description provided for @eduVoiceModeAutoHint.
+  ///
+  /// In zh, this message translates to:
+  /// **'优先使用高准确度语音识别，离线时自动回退到系统识别'**
+  String get eduVoiceModeAutoHint;
 
   /// No description provided for @voiceModeSystemHint.
   ///

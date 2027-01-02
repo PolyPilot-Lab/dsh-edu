@@ -38,7 +38,7 @@
   "shellRuntimeMinutesRemaining": "{count, plural, =1{About 1 minute} other{About {count} minutes}}",
   "shellEngineLogs": "Engine logs",
   "shellWelcomeMessage": "The DeepSeek agent,\nin your pocket",
-  "eduWelcomeTagline": "Your pocket study companion, built against self-deception",
+  "eduWelcomeTagline": "Your pocket interactive study companion",
   "shellGetStarted": "Start",
   "shellOfficialChannelsTitle": "Download only from official channels",
   "shellOfficialChannelsMessage": "Unofficial websites and modified builds posing as DSH Go have appeared and may contain malware. Download only from the official channels below, never from third-party sources.",

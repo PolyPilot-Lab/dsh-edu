@@ -296,7 +296,9 @@ class EduInkController {
   Offset? _lastErase;
   Offset? _smoothedWorld;
   double _smoothPressure = 0.9;
+  double _smoothErasePressure = 0.28;
   int _lastMoveMicros = 0;
+  double _eraseBaseRadius = 16;
   double _eraseRadius = 14;
   double _minStepDist = 1.4;
   double _activeZoom = 1.0;
@@ -310,10 +312,20 @@ class EduInkController {
   List<EduInkStroke> get strokes => List.unmodifiable(_strokes);
   EduInkStroke? get activeStroke => _activeStroke;
   bool get hasActive => _activeStroke != null || _eraseSnapshot != null;
+  bool get isErasing => _eraseSnapshot != null;
   bool get hasPendingTap => _pendingTap != null;
   bool get canUndo => _past.isNotEmpty || (hasPendingTap && (_activeStroke != null || _strokes.isNotEmpty));
   bool get canRedo => _future.isNotEmpty;
   double get activeEraseRadius => _eraseRadius;
+
+  /// Maps normalized stylus pressure in `[0.0, 1.0]` to an eraser radius scale:
+  /// light touch (`0.0`) -> `0.45x` (~7.2dp fine precision),
+  /// normal touch (`~0.28`) -> `1.0x` (~16dp familiar default),
+  /// firm press (`1.0`) -> `2.4x` (~38.4dp broad sweep).
+  static double eraseRadiusScaleForPressure(double pressure) {
+    final p = pressure.isFinite ? pressure.clamp(0.0, 1.0) : 0.28;
+    return 0.45 + p * 1.95;
+  }
 
   /// Strokes removed during the most recent eraser [begin] or [move] call.
   /// Cleared on subsequent pointer steps, [cancel], or [end].
@@ -367,7 +379,14 @@ class EduInkController {
     if (tool == EduBoardTool.eraser) {
       _eraseSnapshot = List.of(_strokes);
       _lastErase = world;
-      _eraseRadius = 16.0 / k;
+      _eraseBaseRadius = 16.0 / k;
+      if (pressure != null && pressure.isFinite) {
+        _smoothErasePressure = pressure.clamp(0.0, 1.0);
+        _eraseRadius = _eraseBaseRadius * eraseRadiusScaleForPressure(_smoothErasePressure);
+      } else {
+        _smoothErasePressure = 0.28;
+        _eraseRadius = _eraseBaseRadius;
+      }
       _sweepErase(world, world);
       return true;
     }
@@ -398,6 +417,11 @@ class EduInkController {
   bool move(Offset world, {double? pressure, int? timestampMicros}) {
     _lastErased = const [];
     if (_eraseSnapshot != null && _lastErase != null) {
+      if (pressure != null && pressure.isFinite) {
+        final clamped = pressure.clamp(0.0, 1.0);
+        _smoothErasePressure = _smoothErasePressure * 0.55 + clamped * 0.45;
+        _eraseRadius = _eraseBaseRadius * eraseRadiusScaleForPressure(_smoothErasePressure);
+      }
       final changed = _sweepErase(_lastErase!, world);
       _lastErase = world;
       return changed;
