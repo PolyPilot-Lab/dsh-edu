@@ -58,6 +58,8 @@ class FlutterWindow : public Win32Window {
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>
       desktop_drop_channel_;
   WindowsTray tray_;
+  HICON desk_small_ = nullptr;
+  HICON desk_large_ = nullptr;
   std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>>
       pending_firewall_result_;
   std::shared_ptr<std::atomic<bool>> alive_ =

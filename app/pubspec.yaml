@@ -20,7 +20,7 @@ publish_to: 'none' # Remove this line if you wish to publish to pub.dev
 # dsh-go: only the version name is kept here. `+1` is a placeholder: the
 # versionCode is the build minute, stamped by tooling/build-apk.sh (see
 # docs/release.md「构建号」). Don't bump it by hand.
-version: 0.5.0-alpha+1
+version: 0.7.0-alpha+1
 
 environment:
   sdk: ^3.13.4
@@ -156,6 +156,9 @@ flutter:
     - family: DshIcons
       fonts:
         - asset: assets/fonts/DshIcons.ttf
+    - family: Outfit
+      fonts:
+        - asset: assets/fonts/Outfit-Latin.ttf
     - family: JetBrainsMono
       fonts:
         - asset: assets/fonts/JetBrainsMono-Regular.ttf
@@ -191,6 +194,8 @@ flutter:
 
   assets:
     - assets/brand/mac_tray.png
+    - assets/desk/bamboo.jpg
+    - assets/desk/icons/
     - assets/licenses/streaming-asr-model-APACHE-2.0.txt
     # Full upstream WebRTC Android release notices, shown by LicenseRegistry.
     - assets/licenses/webrtc-150.7871.04.md

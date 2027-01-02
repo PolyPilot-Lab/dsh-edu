@@ -21,7 +21,7 @@ import '../../../feel/feel.dart';
 import '../../common/stylus_slider.dart';
 import '../../theme/app_icons.dart';
 import '../../theme/theme.dart';
-import '../edu_board_labs.dart';
+import '../edu_board_interaction.dart';
 
 // ── 1. Probability & Statistics Interactive Lab ─────────────────────────────
 

@@ -40,7 +40,7 @@ final class SpeechOutStarted extends SpeechOutEvent {
 
 /// One chunk in a multi-chunk utterance started playing natively.
 final class SpeechOutChunkStarted extends SpeechOutEvent {
-  const SpeechOutChunkStarted(this.chunkIndex, {this.fallback = false, this.positionMs});
+  const SpeechOutChunkStarted(this.chunkIndex, {this.fallback = false, this.positionMs, this.durationMs});
 
   /// Zero-based index of the chunk within this utterance.
   final int chunkIndex;
@@ -51,6 +51,9 @@ final class SpeechOutChunkStarted extends SpeechOutEvent {
   /// Audio position at native start, excluding waits between chunks.
   /// Null for outputs that do not expose a playback clock.
   final int? positionMs;
+
+  /// Native clip length, excluding any earlier clips and handoff gaps.
+  final int? durationMs;
 }
 
 /// One chunk fell back from an external voice to system TTS before playback,
@@ -902,6 +905,9 @@ class SpeakerOut implements SpeechOut, SpeechOutProgressSource {
       }
       if (maxEnd > 0) return maxEnd;
     }
+    if (event.durationMs case final dur? when dur > 0) {
+      return dur;
+    }
     if (event.loudness case final levels? when levels.isNotEmpty) {
       return levels.length * 40;
     }
@@ -997,6 +1003,7 @@ class SpeakerOut implements SpeechOut, SpeechOutProgressSource {
                 chunkIndex,
                 fallback: fallback,
                 positionMs: _completedDurationMs,
+                durationMs: fallback ? null : _activeLineDurationMs,
               ),
             );
           }

@@ -1,5 +1,8 @@
 import 'package:dsh_app/board/edu_board_ink.dart';
+import 'package:dsh_app/state/edu_desk_theme.dart';
 import 'package:dsh_app/state/study_ledger_state.dart';
+import 'package:dsh_app/ui/edu/edu_studio_tokens.dart';
+import 'package:dsh_app/ui/theme/theme.dart';
 import 'package:dsh_app/ui/board/edu_board_hero_tile.dart';
 import 'package:dsh_app/ui/edu/edu_study_desk.dart';
 import 'package:flutter/material.dart';
@@ -31,14 +34,7 @@ const _sampleLedger = StudyLedger(
 );
 
 const _sampleSubjects = <EduDeskSubjectChip>[
-  EduDeskSubjectChip(
-    id: 'calc',
-    name: '高等数学',
-    pendingCount: 4,
-    dueRetestCount: 1,
-    daysUntilExam: 3,
-    materialCount: 6,
-  ),
+  EduDeskSubjectChip(id: 'calc', name: '高等数学', pendingCount: 4, dueRetestCount: 1, daysUntilExam: 3, materialCount: 6),
   EduDeskSubjectChip(
     id: 'linear',
     name: '线性代数',
@@ -47,14 +43,7 @@ const _sampleSubjects = <EduDeskSubjectChip>[
     daysUntilExam: 12,
     materialCount: 4,
   ),
-  EduDeskSubjectChip(
-    id: 'prob',
-    name: '概率统计',
-    pendingCount: 0,
-    dueRetestCount: 0,
-    daysUntilExam: 0,
-    materialCount: 5,
-  ),
+  EduDeskSubjectChip(id: 'prob', name: '概率统计', pendingCount: 0, dueRetestCount: 0, daysUntilExam: 0, materialCount: 5),
 ];
 
 void _setViewport(WidgetTester tester, Size size) {
@@ -75,18 +64,13 @@ Widget _wrapDesk(
 }) {
   Widget body = Builder(
     builder: (context) => MediaQuery(
-      data: MediaQuery.of(context).copyWith(
-        disableAnimations: disableAnimations,
-        textScaler: TextScaler.linear(textScale),
-      ),
+      data: MediaQuery.of(context)
+          .copyWith(disableAnimations: disableAnimations, textScaler: TextScaler.linear(textScale)),
       child: unboundedScrollHost
           ? Align(
               alignment: const Alignment(0, -0.25),
               child: SingleChildScrollView(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [desk],
-                ),
+                child: Column(mainAxisSize: MainAxisSize.min, children: [desk]),
               ),
             )
           : desk,
@@ -127,6 +111,72 @@ void main() {
       }
     });
   });
+
+  for (final width in [599.0, 600.0, 1280.0]) {
+    testWidgets('native timed practice opens exactly once at width $width', (tester) async {
+      _setViewport(tester, Size(width, 1200));
+      var starts = 0;
+      final prompts = <String>[];
+      await tester.pumpWidget(
+        _wrapDesk(
+          EduStudyDesk(
+            ledger: _sampleLedger,
+            subjects: _sampleSubjects,
+            onStartSprint: () => starts++,
+            onQuickPrompt: prompts.add,
+          ),
+          disableAnimations: true,
+        ),
+      );
+      final action = find.byKey(EduStudyDesk.starterSprintKey);
+      expect(action, findsOneWidget);
+      await tester.ensureVisible(action);
+      await tester.pumpAndSettle();
+      await tester.tap(action);
+      await tester.pump();
+      expect(starts, 1);
+      expect(prompts, isEmpty);
+    });
+  }
+
+  for (final variant in [EduDeskTheme.soft, EduDeskTheme.bamboo]) {
+    for (final width in [390.0, 1280.0]) {
+      testWidgets('whiteboard on dark ${variant.name} has readable actions at $width', (tester) async {
+        _setViewport(tester, Size(width, 1000));
+        final theme = applyEduStudioTheme(buildDarkTheme(), variant: variant);
+        await tester.pumpWidget(
+          _wrapDesk(
+            EduStudyDesk(
+              ledger: StudyLedger.empty,
+              subjects: const [],
+              boardSurface: EduBoardSurface.whiteboard,
+              onOpenBoard: () {},
+              onStartBoardLecture: () {},
+              onStartSprint: () {},
+            ),
+            customTheme: theme,
+            disableAnimations: true,
+          ),
+        );
+        await tester.pump();
+        final compact = width < 600;
+        final title = tester.widget<Text>(find.text('互动白板').first);
+        final bg = compact
+            ? theme.colorScheme.surfaceContainer
+            : EduBoardTilePalette.of(EduBoardSurface.whiteboard).boardBg;
+        expect(contrastRatio(title.style!.color!, bg), greaterThanOrEqualTo(4.5));
+        final open = find.byKey(compact ? EduStudyDesk.compactBoardOpenKey : const ValueKey('edu-board-hero-open'));
+        final button = tester.widget<OutlinedButton>(open);
+        final fill = Color.alphaBlend(button.style!.backgroundColor!.resolve({})!, bg);
+        final label = button.style!.foregroundColor!.resolve({})!;
+        expect(contrastRatio(label, fill), greaterThanOrEqualTo(4.5));
+        final icon = find.descendant(of: open, matching: find.byType(Icon)).first;
+        final iconColor = tester.widget<Icon>(icon).color ?? IconTheme.of(tester.element(icon)).color!;
+        expect(contrastRatio(iconColor, fill), greaterThanOrEqualTo(3));
+        expect(find.byKey(EduStudyDesk.starterSprintKey), findsNothing);
+      });
+    }
+  }
 
   group('EduStudyDesk viewports & themes (zero overflow)', () {
     final viewports = <({String name, Size size, bool compactRail})>[
@@ -290,9 +340,7 @@ void main() {
   });
 
   group('EduStudyDesk status strip, shelf & callbacks', () {
-    testWidgets('wires resume, due retest, subject chips, import, board, sprint & quick prompts on desktop', (
-      tester,
-    ) async {
+    testWidgets('wires resume, due retest, subject chips, import and board on desktop', (tester) async {
       _setViewport(tester, const Size(1280, 818));
 
       StudyLedgerItem? resumed;
@@ -351,7 +399,7 @@ void main() {
       // Subject shelf chips + countdown/pending metadata
       expect(find.text('3天后考'), findsOneWidget);
       expect(find.text('今日考'), findsOneWidget);
-      expect(find.text('待过 4 · 复测 1'), findsOneWidget);
+      expect(find.text('待练 4 · 复测 1'), findsOneWidget);
       expect(find.text('5 份资料'), findsOneWidget);
       await tester.tap(find.byKey(EduStudyDesk.subjectChipKey('linear')));
       await tester.pump();
@@ -470,13 +518,7 @@ void main() {
     testWidgets('shows calm built-in disconnected notice when disconnected with no custom banner', (tester) async {
       _setViewport(tester, const Size(390, 844));
       await tester.pumpWidget(
-        _wrapDesk(
-          EduStudyDesk(
-            connected: false,
-            now: DateTime(2026, 4, 12, 15, 0),
-          ),
-          disableAnimations: true,
-        ),
+        _wrapDesk(EduStudyDesk(connected: false, now: DateTime(2026, 4, 12, 15, 0)), disableAnimations: true),
       );
       await tester.pumpAndSettle();
 

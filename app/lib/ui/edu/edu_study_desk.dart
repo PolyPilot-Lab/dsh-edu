@@ -14,6 +14,7 @@
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'package:clock/clock.dart';
 import 'package:flutter/material.dart';
 
 import '../../board/edu_board_ink.dart';
@@ -29,6 +30,7 @@ import '../common/pressable.dart';
 import '../theme/app_icons.dart';
 import '../theme/theme.dart';
 import 'edu_first_day_checklist.dart';
+import 'edu_desk_glass.dart';
 
 /// Lightweight summary of a subject notebook shown on [EduStudyDesk]'s shelf.
 @immutable
@@ -262,7 +264,7 @@ class EduStudyDesk extends StatelessWidget {
   static const double _maxDeskWidth = 880.0;
   static const double _railBreakpoint = 340.0;
   static const double _tabletBreakpoint = 600.0;
-  static const double _diptychBreakpoint = 740.0;
+  static const double _diptychBreakpoint = 840.0;
 
   final StudyLedger ledger;
   final List<EduDeskSubjectChip> subjects;
@@ -323,7 +325,7 @@ class EduStudyDesk extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final effectiveNow = now ?? DateTime.now();
+    final effectiveNow = now ?? clock.now();
     final greeting = eduStudyDeskGreeting(effectiveNow);
     final reducedMotion = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
     final palette = _DeskPalette.of(context);
@@ -332,12 +334,14 @@ class EduStudyDesk extends StatelessWidget {
 
     return LayoutBuilder(
       builder: (context, constraints) {
-        final availableWidth = constraints.maxWidth.isFinite
-            ? constraints.maxWidth
-            : MediaQuery.sizeOf(context).width;
+        final availableWidth = constraints.maxWidth.isFinite ? constraints.maxWidth : MediaQuery.sizeOf(context).width;
         final isRail = compactRail || availableWidth < _railBreakpoint;
         final isPhone = !isRail && availableWidth < _tabletBreakpoint;
-        final isDiptych = !isRail && !isPhone && availableWidth >= _diptychBreakpoint;
+        final isDiptych =
+            !isRail &&
+            !isPhone &&
+            availableWidth >= _diptychBreakpoint &&
+            MediaQuery.textScalerOf(context).scale(14) <= 18;
 
         var staggerIndex = 0;
         Widget enter(Widget child) {
@@ -353,6 +357,12 @@ class EduStudyDesk extends StatelessWidget {
           palette: palette,
           resumeItem: resumeItem,
           dueCount: dueCount,
+          showSprint:
+              !isRail &&
+              onStartSprint != null &&
+              (ledger.items.isNotEmpty ||
+                  dueCount > 0 ||
+                  subjects.any((s) => s.pendingCount > 0 || s.materialCount > 0)),
           compact: isRail,
         );
 
@@ -414,10 +424,7 @@ class EduStudyDesk extends StatelessWidget {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              if (statusStrip != null) ...[
-                enter(statusStrip),
-                SizedBox(height: isRail ? 12 : (isPhone ? 14 : 18)),
-              ],
+              if (statusStrip != null) ...[enter(statusStrip), SizedBox(height: isRail ? 12 : (isPhone ? 14 : 18))],
               if (isRail) ...[
                 enter(
                   _CompactImportTile(
@@ -427,16 +434,18 @@ class EduStudyDesk extends StatelessWidget {
                     onTap: onImportMaterial,
                   ),
                 ),
-                const SizedBox(height: 12),
-                enter(
-                  _SubjectNotebookShelf(
-                    subjects: subjects,
-                    palette: palette,
-                    compact: true,
-                    enabled: connected && onOpenSubject != null,
-                    onOpenSubject: onOpenSubject,
+                if (!palette.simplified || subjects.isNotEmpty) ...[
+                  const SizedBox(height: 12),
+                  enter(
+                    _SubjectNotebookShelf(
+                      subjects: subjects,
+                      palette: palette,
+                      compact: true,
+                      enabled: connected && onOpenSubject != null,
+                      onOpenSubject: onOpenSubject,
+                    ),
                   ),
-                ),
+                ],
                 const SizedBox(height: 12),
                 enter(
                   _FocusedStartersBlock(
@@ -473,54 +482,33 @@ class EduStudyDesk extends StatelessWidget {
                   ),
                 ] else
                   enter(_buildBlankBoardCenterpiece(compact: true)),
-                const SizedBox(height: 16),
-                enter(
-                  _SubjectNotebookShelf(
-                    subjects: subjects,
-                    palette: palette,
-                    compact: false,
-                    enabled: connected && onOpenSubject != null,
-                    onOpenSubject: onOpenSubject,
+                if (!palette.simplified || subjects.isNotEmpty) ...[
+                  const SizedBox(height: 16),
+                  enter(
+                    _SubjectNotebookShelf(
+                      subjects: subjects,
+                      palette: palette,
+                      compact: false,
+                      enabled: connected && onOpenSubject != null,
+                      onOpenSubject: onOpenSubject,
+                    ),
                   ),
-                ),
-                const SizedBox(height: 14),
-                enter(
-                  _FocusedStartersBlock(
-                    palette: palette,
-                    stacked: false,
-                    enabled: connected,
-                    onQuickPrompt: onQuickPrompt,
-                    onStartSprint: onStartSprint,
-                  ),
-                ),
+                ],
                 buildOnboardingFooter(14),
               ] else ...[
-                enter(
-                  _buildWideCenterpiece(
-                    palette: palette,
-                    diptych: isDiptych,
+                enter(_buildWideCenterpiece(palette: palette, diptych: isDiptych)),
+                if (!palette.simplified || subjects.isNotEmpty) ...[
+                  const SizedBox(height: 18),
+                  enter(
+                    _SubjectNotebookShelf(
+                      subjects: subjects,
+                      palette: palette,
+                      compact: false,
+                      enabled: connected && onOpenSubject != null,
+                      onOpenSubject: onOpenSubject,
+                    ),
                   ),
-                ),
-                const SizedBox(height: 18),
-                enter(
-                  _SubjectNotebookShelf(
-                    subjects: subjects,
-                    palette: palette,
-                    compact: false,
-                    enabled: connected && onOpenSubject != null,
-                    onOpenSubject: onOpenSubject,
-                  ),
-                ),
-                const SizedBox(height: 16),
-                enter(
-                  _FocusedStartersBlock(
-                    palette: palette,
-                    stacked: false,
-                    enabled: connected,
-                    onQuickPrompt: onQuickPrompt,
-                    onStartSprint: onStartSprint,
-                  ),
-                ),
+                ],
                 buildOnboardingFooter(16),
               ],
             ],
@@ -545,11 +533,8 @@ class EduStudyDesk extends StatelessWidget {
                       isPhone: isPhone,
                     ),
                   ),
-                  if (banner != null) ...[
-                    SizedBox(height: isRail ? 10 : 12),
-                    enter(banner),
-                  ],
-                  SizedBox(height: isRail ? 12 : (isPhone ? 12 : 16)),
+                  if (banner != null) ...[SizedBox(height: isRail ? 10 : 12), enter(banner)],
+                  SizedBox(height: isRail || isPhone ? 12 : 24),
                   deskBody,
                 ],
               ),
@@ -562,10 +547,7 @@ class EduStudyDesk extends StatelessWidget {
             physics: const ClampingScrollPhysics(),
             child: ConstrainedBox(
               constraints: BoxConstraints(minHeight: constraints.maxHeight),
-              child: Align(
-                alignment: isRail ? Alignment.topCenter : const Alignment(0, -0.15),
-                child: content,
-              ),
+              child: Align(alignment: isRail ? Alignment.topCenter : const Alignment(0, -0.10), child: content),
             ),
           );
         }
@@ -585,9 +567,11 @@ class EduStudyDesk extends StatelessWidget {
     required _DeskPalette palette,
     required StudyLedgerItem? resumeItem,
     required int dueCount,
+    required bool showSprint,
     required bool compact,
   }) {
-    if (resumeItem == null && dueCount <= 0) return null;
+    final showStarters = !compact && onQuickPrompt != null;
+    if (resumeItem == null && dueCount <= 0 && !showSprint && !showStarters) return null;
     return Wrap(
       spacing: compact ? 6 : 8,
       runSpacing: compact ? 6 : 8,
@@ -610,6 +594,21 @@ class EduStudyDesk extends StatelessWidget {
             compact: compact,
             enabled: connected && onOpenDueRetest != null,
             onTap: onOpenDueRetest,
+          ),
+        if (showStarters)
+          _FocusedStartersBlock(
+            palette: palette,
+            stacked: false,
+            enabled: connected,
+            onQuickPrompt: onQuickPrompt,
+            onStartSprint: onStartSprint,
+          ),
+        if (showSprint)
+          TextButton.icon(
+            key: starterSprintKey,
+            onPressed: connected ? onStartSprint : null,
+            icon: const Icon(AppIcons.commandTimeout, size: 16),
+            label: Text(Localizations.localeOf(context).languageCode == 'en' ? 'Timed practice' : '考前复习'),
           ),
       ],
     );
@@ -673,11 +672,7 @@ class EduStudyDesk extends StatelessWidget {
       return Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          heroTile,
-          const SizedBox(height: 12),
-          intakeCard,
-        ],
+        children: [heroTile, const SizedBox(height: 12), intakeCard],
       );
     }
 
@@ -750,6 +745,7 @@ class _TutorialVisitState extends State<_TutorialVisit> {
 class _DeskPalette {
   const _DeskPalette({
     required this.isDark,
+    required this.simplified,
     required this.scheme,
     required this.dsh,
     required this.paperCard,
@@ -769,6 +765,7 @@ class _DeskPalette {
   });
 
   final bool isDark;
+  final bool simplified;
   final ColorScheme scheme;
   final DshColors dsh;
   final Color paperCard;
@@ -792,22 +789,19 @@ class _DeskPalette {
     final isDark = theme.brightness == Brightness.dark;
     final dsh = theme.extension<DshColors>() ?? (isDark ? DshColors.dark : DshColors.light);
 
-    final paperCard = isDark
-        ? Color.alphaBlend(Colors.white.withValues(alpha: 0.03), scheme.surfaceContainerLow)
-        : Color.alphaBlend(const Color(0x0A9B7D4E), scheme.surfaceContainerLowest);
-    final paperCardMuted = isDark
-        ? Color.alphaBlend(Colors.white.withValues(alpha: 0.045), scheme.surfaceContainer)
-        : Color.alphaBlend(const Color(0x0E9B7D4E), scheme.surfaceContainerLow);
+    final paperCard = isDark ? theme.cardTheme.color ?? scheme.surfaceContainer : scheme.surfaceContainerLowest;
+    final paperCardMuted = isDark ? scheme.surfaceContainerHigh : scheme.surfaceContainerLow;
 
     return _DeskPalette(
       isDark: isDark,
+      simplified: EduDeskGlass.simplified(theme),
       scheme: scheme,
       dsh: dsh,
       paperCard: paperCard,
       paperCardMuted: paperCardMuted,
       hairline: scheme.outlineVariant.withValues(alpha: isDark ? 0.65 : 0.78),
       dashBorder: isDark
-          ? scheme.primary.withValues(alpha: 0.34)
+          ? scheme.outline.withValues(alpha: 0.46)
           : Color.alphaBlend(scheme.primary.withValues(alpha: 0.28), scheme.outlineVariant),
       inkPrimary: scheme.onSurface,
       inkSecondary: scheme.onSurfaceVariant,
@@ -816,9 +810,7 @@ class _DeskPalette {
       warmAmberBorder: dsh.warning.withValues(alpha: isDark ? 0.42 : 0.30),
       warmAmberFg: dsh.onWarningContainer,
       warmAmberIcon: dsh.warning,
-      resumeBg: isDark
-          ? scheme.surfaceContainerHigh.withValues(alpha: 0.78)
-          : Color.alphaBlend(const Color(0x0A8F7347), scheme.surfaceContainerHigh),
+      resumeBg: isDark ? scheme.surfaceContainerHigh.withValues(alpha: 0.78) : scheme.surfaceContainerHigh,
       resumeBorder: scheme.outlineVariant.withValues(alpha: isDark ? 0.58 : 0.72),
       eyebrowTint: isDark ? scheme.primary : Color.alphaBlend(scheme.primary.withValues(alpha: 0.75), dsh.success),
     );
@@ -865,23 +857,23 @@ class _EditorialHeader extends StatelessWidget {
             fontSize: 19,
             fontWeight: FontWeight.w700,
             height: 1.26,
-            letterSpacing: -0.2,
+            letterSpacing: 0,
             color: palette.inkPrimary,
           )
         : (isPhone ? theme.textTheme.headlineSmall : theme.textTheme.headlineMedium)?.copyWith(
-              fontSize: isPhone ? 23 : 28,
-              fontWeight: FontWeight.w700,
-              height: 1.22,
-              letterSpacing: -0.35,
-              color: palette.inkPrimary,
-            ) ??
-            TextStyle(
-              fontSize: isPhone ? 23 : 28,
-              fontWeight: FontWeight.w700,
-              height: 1.22,
-              letterSpacing: -0.35,
-              color: palette.inkPrimary,
-            );
+                fontSize: isPhone ? 24 : 32,
+                fontWeight: FontWeight.w700,
+                height: 1.32,
+                letterSpacing: 0,
+                color: palette.inkPrimary,
+              ) ??
+              TextStyle(
+                fontSize: isPhone ? 24 : 32,
+                fontWeight: FontWeight.w700,
+                height: 1.32,
+                letterSpacing: 0,
+                color: palette.inkPrimary,
+              );
 
     final headlineStyle = !isRail && themeStyle.emptyState.useReadingFontForGreeting
         ? themeStyle.readingTextStyle(baseHeadline)
@@ -895,35 +887,37 @@ class _EditorialHeader extends StatelessWidget {
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            children: [
-              Container(
-                width: isRail ? 20 : 22,
-                height: isRail ? 20 : 22,
-                decoration: BoxDecoration(
-                  color: palette.eyebrowTint.withValues(alpha: palette.isDark ? 0.16 : 0.12),
-                  borderRadius: BorderRadius.circular(AppShape.xs),
+          if (!palette.simplified) ...[
+            Row(
+              children: [
+                Container(
+                  width: isRail ? 20 : 22,
+                  height: isRail ? 20 : 22,
+                  decoration: BoxDecoration(
+                    color: palette.eyebrowTint.withValues(alpha: palette.isDark ? 0.16 : 0.12),
+                    borderRadius: BorderRadius.circular(AppShape.xs),
+                  ),
+                  child: Icon(AppIcons.school, size: isRail ? 12 : 13, color: palette.eyebrowTint),
                 ),
-                child: Icon(AppIcons.school, size: isRail ? 12 : 13, color: palette.eyebrowTint),
-              ),
-              const SizedBox(width: 7),
-              Flexible(
-                child: Text(
-                  isRail ? greeting.eyebrow : '$dateTag · ${greeting.eyebrow}',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: theme.textTheme.labelMedium?.copyWith(
-                    color: palette.inkMuted,
-                    fontWeight: FontWeight.w600,
-                    letterSpacing: 0.15,
+                const SizedBox(width: 7),
+                Flexible(
+                  child: Text(
+                    isRail ? greeting.eyebrow : '$dateTag · ${greeting.eyebrow}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.labelMedium?.copyWith(
+                      color: palette.inkMuted,
+                      fontWeight: FontWeight.w600,
+                      letterSpacing: 0.15,
+                    ),
                   ),
                 ),
-              ),
-            ],
-          ),
-          SizedBox(height: isRail ? 6 : 8),
+              ],
+            ),
+            SizedBox(height: isRail ? 6 : 8),
+          ],
           Text(
-            isRail ? greeting.compactHeadline : greeting.headline,
+            isRail ? greeting.compactHeadline : greeting.headline.replaceFirst('，', '，\n'),
             maxLines: 2,
             overflow: TextOverflow.ellipsis,
             style: headlineStyle,
@@ -934,10 +928,7 @@ class _EditorialHeader extends StatelessWidget {
               greeting.subtitle,
               maxLines: 2,
               overflow: TextOverflow.ellipsis,
-              style: theme.textTheme.bodyMedium?.copyWith(
-                color: palette.inkMuted,
-                height: 1.45,
-              ),
+              style: theme.textTheme.bodyMedium?.copyWith(color: palette.inkMuted, height: 1.55),
             ),
           ],
         ],
@@ -972,10 +963,7 @@ class _DisconnectedNotice extends StatelessWidget {
               '引擎连接中…',
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: theme.textTheme.bodySmall?.copyWith(
-                color: palette.inkSecondary,
-                height: 1.35,
-              ),
+              style: theme.textTheme.bodySmall?.copyWith(color: palette.inkSecondary, height: 1.35),
             ),
           ),
         ],
@@ -1023,13 +1011,16 @@ class _ResumeStudyPill extends StatelessWidget {
         enabled: tap != null,
         child: Material(
           color: palette.resumeBg,
-          shape: StadiumBorder(side: BorderSide(color: palette.resumeBorder, width: 0.85)),
+          shape: RoundedRectangleBorder(
+            borderRadius: AppShape.radiusMd,
+            side: BorderSide(color: palette.resumeBorder, width: 0.85),
+          ),
           clipBehavior: Clip.antiAlias,
           child: InkWell(
             onTap: tap,
-            customBorder: const StadiumBorder(),
+            customBorder: const RoundedRectangleBorder(borderRadius: AppShape.radiusMd),
             child: Padding(
-              padding: EdgeInsets.symmetric(horizontal: compact ? 10 : 12, vertical: compact ? 6 : 7),
+              padding: EdgeInsets.symmetric(horizontal: compact ? 10 : 12, vertical: 13),
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
@@ -1095,13 +1086,16 @@ class _DueRetestPill extends StatelessWidget {
         enabled: tap != null,
         child: Material(
           color: palette.warmAmberBg,
-          shape: StadiumBorder(side: BorderSide(color: palette.warmAmberBorder, width: 0.9)),
+          shape: RoundedRectangleBorder(
+            borderRadius: AppShape.radiusMd,
+            side: BorderSide(color: palette.warmAmberBorder, width: 0.9),
+          ),
           clipBehavior: Clip.antiAlias,
           child: InkWell(
             onTap: tap,
-            customBorder: const StadiumBorder(),
+            customBorder: const RoundedRectangleBorder(borderRadius: AppShape.radiusMd),
             child: Padding(
-              padding: EdgeInsets.symmetric(horizontal: compact ? 10 : 12, vertical: compact ? 6 : 7),
+              padding: EdgeInsets.symmetric(horizontal: compact ? 10 : 12, vertical: 13),
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
@@ -1156,33 +1150,27 @@ class _MaterialIntakeCard extends StatelessWidget {
           }
         : null;
 
+    final content = Material(
+      color: palette.isDark ? Colors.transparent : palette.paperCard,
+      borderRadius: AppShape.radiusMd,
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: tap,
+        focusColor: palette.scheme.primary.withValues(alpha: 0.16),
+        borderRadius: AppShape.radiusMd,
+        child: horizontal ? _buildHorizontal(theme) : _buildVertical(theme),
+      ),
+    );
+
     return Semantics(
       button: true,
       enabled: tap != null,
-      label: '一拍或一拖进卷，支持 PDF、PPTX、DOCX 与拍照，自动遮答案，读出第 1 题就开练',
+      label: '导入资料，选择文件、上传图片或粘贴题目',
       excludeSemantics: true,
       onTap: tap,
       child: Pressable(
         enabled: tap != null,
-        child: CustomPaint(
-          foregroundPainter: _DashedRoundedRectPainter(
-            color: palette.dashBorder,
-            radius: 22,
-            strokeWidth: 1.2,
-            dashLength: 6.5,
-            gapLength: 4.5,
-          ),
-          child: Material(
-            color: palette.paperCard,
-            borderRadius: BorderRadius.circular(22),
-            clipBehavior: Clip.antiAlias,
-            child: InkWell(
-              onTap: tap,
-              borderRadius: BorderRadius.circular(22),
-              child: horizontal ? _buildHorizontal(theme) : _buildVertical(theme),
-            ),
-          ),
-        ),
+        child: palette.isDark ? EduDeskGlass(child: content) : content,
       ),
     );
   }
@@ -1190,86 +1178,55 @@ class _MaterialIntakeCard extends StatelessWidget {
   Widget _buildVertical(ThemeData theme) => ConstrainedBox(
     constraints: const BoxConstraints(minHeight: 238),
     child: Padding(
-      padding: const EdgeInsets.fromLTRB(18, 18, 18, 16),
+      padding: const EdgeInsets.fromLTRB(20, 16, 20, 26),
       child: Column(
         mainAxisSize: MainAxisSize.min,
+        mainAxisAlignment: MainAxisAlignment.center,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            children: [
-              _PaperMaskGlyph(palette: palette),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3.5),
-                  decoration: BoxDecoration(
-                    color: palette.dsh.successContainer.withValues(alpha: palette.isDark ? 0.75 : 0.85),
-                    borderRadius: BorderRadius.circular(999),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(AppIcons.hideSecret, size: 12, color: palette.dsh.onSuccessContainer),
-                      const SizedBox(width: 4),
-                      Flexible(
-                        child: Text(
-                          '自动遮答案',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: theme.textTheme.labelSmall?.copyWith(
-                            color: palette.dsh.onSuccessContainer,
-                            fontWeight: FontWeight.w700,
-                            fontSize: 11,
-                          ),
-                        ),
-                      ),
-                    ],
+          Padding(
+            padding: const EdgeInsets.only(bottom: 14),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  '试卷与讲义',
+                  style: theme.textTheme.titleLarge?.copyWith(
+                    color: palette.inkPrimary,
+                    fontWeight: FontWeight.w700,
+                    fontSize: 20,
+                    height: 1.3,
+                    letterSpacing: 0,
                   ),
                 ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 14),
-          Text(
-            '导入资料',
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: theme.textTheme.titleMedium?.copyWith(
-              color: palette.inkPrimary,
-              fontWeight: FontWeight.w700,
+                if (!palette.simplified) ...[
+                  const SizedBox(height: 6),
+                  Text(
+                    '选择文件、上传图片或粘贴题目。',
+                    style: theme.textTheme.bodyMedium?.copyWith(color: palette.inkSecondary, height: 1.55),
+                  ),
+                ],
+              ],
             ),
           ),
-          const SizedBox(height: 5),
-          Text(
-            'PDF · 课件 · 拍照',
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
-            style: theme.textTheme.bodySmall?.copyWith(
-              color: palette.inkSecondary,
-              height: 1.4,
-            ),
-          ),
-          const SizedBox(height: 14),
           Container(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
-            decoration: BoxDecoration(
-              color: palette.scheme.primaryContainer.withValues(alpha: palette.isDark ? 0.65 : 0.78),
-              borderRadius: BorderRadius.circular(999),
+            constraints: const BoxConstraints(minHeight: 44),
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+            decoration: ShapeDecoration(
+              color: palette.scheme.primaryContainer,
+              shape: const RoundedRectangleBorder(borderRadius: AppShape.radiusMd),
             ),
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                Icon(AppIcons.fileNew, size: 14, color: palette.scheme.onPrimaryContainer),
-                const SizedBox(width: 6),
-                Flexible(
-                  child: Text(
-                    '上传 / 拍题',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: theme.textTheme.labelMedium?.copyWith(
-                      color: palette.scheme.onPrimaryContainer,
-                      fontWeight: FontWeight.w700,
-                    ),
+                Icon(AppIcons.fileNew, size: 16, color: palette.scheme.onPrimaryContainer),
+                const SizedBox(width: 7),
+                Text(
+                  '导入资料',
+                  style: theme.textTheme.labelLarge?.copyWith(
+                    color: palette.scheme.onPrimaryContainer,
+                    fontSize: 14,
+                    fontWeight: FontWeight.w600,
                   ),
                 ),
               ],
@@ -1295,21 +1252,17 @@ class _MaterialIntakeCard extends StatelessWidget {
                 '导入资料',
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: theme.textTheme.titleSmall?.copyWith(
-                  color: palette.inkPrimary,
-                  fontWeight: FontWeight.w700,
-                ),
+                style: theme.textTheme.titleSmall?.copyWith(color: palette.inkPrimary, fontWeight: FontWeight.w700),
               ),
-              const SizedBox(height: 2),
-              Text(
-                'PDF · 课件 · 拍照',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: theme.textTheme.bodySmall?.copyWith(
-                  color: palette.inkSecondary,
-                  height: 1.4,
+              if (!palette.simplified) ...[
+                const SizedBox(height: 3),
+                Text(
+                  '选择文件、上传图片或粘贴题目，自动遮挡答案。',
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.bodySmall?.copyWith(color: palette.inkSecondary, height: 1.4),
                 ),
-              ),
+              ],
             ],
           ),
         ),
@@ -1332,23 +1285,24 @@ class _PaperMaskGlyph extends StatelessWidget {
     height: 40,
     decoration: BoxDecoration(
       color: palette.scheme.primaryContainer.withValues(alpha: palette.isDark ? 0.55 : 0.72),
-      borderRadius: BorderRadius.circular(12),
+      borderRadius: AppShape.radiusMd,
       border: Border.all(color: palette.scheme.primary.withValues(alpha: 0.22)),
     ),
     child: Stack(
       alignment: Alignment.center,
       children: [
-        Icon(AppIcons.camera, size: 19, color: palette.scheme.primary),
+        Icon(
+          AppIcons.camera,
+          size: 19,
+          color: palette.isDark ? palette.scheme.primary : palette.scheme.onPrimaryContainer,
+        ),
         Positioned(
           bottom: 5,
           right: 5,
           child: Container(
             width: 10,
             height: 3.5,
-            decoration: BoxDecoration(
-              color: palette.dsh.warning,
-              borderRadius: BorderRadius.circular(2),
-            ),
+            decoration: BoxDecoration(color: palette.dsh.warning, borderRadius: BorderRadius.circular(2)),
           ),
         ),
       ],
@@ -1359,12 +1313,7 @@ class _PaperMaskGlyph extends StatelessWidget {
 // ── Phone Prominent Intake CTA ────────────────────────────────────────────────
 
 class _PhoneImportPrimaryAction extends StatelessWidget {
-  const _PhoneImportPrimaryAction({
-    super.key,
-    required this.palette,
-    required this.enabled,
-    required this.onTap,
-  });
+  const _PhoneImportPrimaryAction({super.key, required this.palette, required this.enabled, required this.onTap});
 
   final _DeskPalette palette;
   final bool enabled;
@@ -1383,31 +1332,23 @@ class _PhoneImportPrimaryAction extends StatelessWidget {
     return Semantics(
       button: true,
       enabled: tap != null,
-      label: '导入试卷或拍一道题，支持 PDF、PPTX、DOCX 与拍照，自动遮答案',
+      label: '导入资料，选择文件、上传图片或粘贴题目',
       excludeSemantics: true,
       onTap: tap,
       child: Pressable(
         enabled: tap != null,
         child: Material(
           color: palette.scheme.primary,
-          shape: Squircle.border(AppShape.lg),
+          shape: Squircle.border(AppShape.md),
           clipBehavior: Clip.antiAlias,
           child: InkWell(
             onTap: tap,
-            customBorder: Squircle.border(AppShape.lg),
+            customBorder: Squircle.border(AppShape.md),
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
               child: Row(
                 children: [
-                  Container(
-                    width: 38,
-                    height: 38,
-                    decoration: BoxDecoration(
-                      color: palette.scheme.onPrimary.withValues(alpha: 0.16),
-                      borderRadius: BorderRadius.circular(11),
-                    ),
-                    child: Icon(AppIcons.camera, size: 20, color: palette.scheme.onPrimary),
-                  ),
+                  Icon(AppIcons.fileNew, size: 20, color: palette.scheme.onPrimary),
                   const SizedBox(width: 12),
                   Expanded(
                     child: Column(
@@ -1415,7 +1356,7 @@ class _PhoneImportPrimaryAction extends StatelessWidget {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          '导入 / 拍题',
+                          '导入资料',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: theme.textTheme.titleSmall?.copyWith(
@@ -1424,15 +1365,17 @@ class _PhoneImportPrimaryAction extends StatelessWidget {
                             fontSize: 15,
                           ),
                         ),
-                        const SizedBox(height: 2),
-                        Text(
-                          'PDF · 课件 · 拍照',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: theme.textTheme.labelSmall?.copyWith(
-                            color: palette.scheme.onPrimary.withValues(alpha: 0.86),
+                        if (!palette.simplified) ...[
+                          const SizedBox(height: 2),
+                          Text(
+                            '选择文件、图片或粘贴题目',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.labelSmall?.copyWith(
+                              color: palette.scheme.onPrimary.withValues(alpha: 0.86),
+                            ),
                           ),
-                        ),
+                        ],
                       ],
                     ),
                   ),
@@ -1470,6 +1413,8 @@ class _CompactBoardHeroCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final boardPalette = EduBoardTilePalette.forContext(context, surface);
+    final darkDesk = theme.brightness == Brightness.dark;
+    final cardInk = darkDesk ? theme.colorScheme.onSurface : boardPalette.inkPrimary;
     final openHandler = enabled && (onOpen != null || onStartLecture != null)
         ? () {
             Feel.tick();
@@ -1485,21 +1430,23 @@ class _CompactBoardHeroCard extends StatelessWidget {
 
     return Semantics(
       container: true,
-      label: '互动白板桌，边写边讲，支持开始讲解或展开白板',
+      explicitChildNodes: true,
       child: Pressable(
         enabled: openHandler != null,
         child: Container(
           decoration: BoxDecoration(
-            color: boardPalette.boardBg,
-            borderRadius: BorderRadius.circular(AppShape.lg),
-            border: Border.all(color: boardPalette.frameBorder, width: 1.15),
+            color: theme.brightness == Brightness.dark ? theme.colorScheme.surfaceContainer : boardPalette.boardBg,
+            borderRadius: AppShape.radiusMd,
+            border: Border.all(color: theme.colorScheme.outlineVariant),
           ),
           clipBehavior: Clip.antiAlias,
           child: Material(
             type: MaterialType.transparency,
             child: InkWell(
               onTap: openHandler,
-              borderRadius: BorderRadius.circular(AppShape.lg),
+              canRequestFocus: false,
+              excludeFromSemantics: true,
+              borderRadius: AppShape.radiusMd,
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1510,56 +1457,63 @@ class _CompactBoardHeroCard extends StatelessWidget {
                       mainAxisSize: MainAxisSize.min,
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Row(
-                          children: [
-                            Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                              decoration: BoxDecoration(
-                                color: boardPalette.pillBg,
-                                borderRadius: BorderRadius.circular(999),
-                                border: Border.all(color: boardPalette.pillBorder),
-                              ),
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Container(
-                                    width: 6,
-                                    height: 6,
-                                    decoration: BoxDecoration(color: boardPalette.accent, shape: BoxShape.circle),
-                                  ),
-                                  const SizedBox(width: 5),
-                                  Text(
-                                    '交互白板教程',
-                                    style: theme.textTheme.labelSmall?.copyWith(
-                                      color: boardPalette.inkSecondary,
-                                      fontWeight: FontWeight.w600,
+                        if (!EduDeskGlass.simplified(theme)) ...[
+                          Row(
+                            children: [
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                                decoration: BoxDecoration(
+                                  color: boardPalette.pillBg,
+                                  borderRadius: BorderRadius.circular(999),
+                                  border: Border.all(color: boardPalette.pillBorder),
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Container(
+                                      width: 6,
+                                      height: 6,
+                                      decoration: BoxDecoration(color: boardPalette.accent, shape: BoxShape.circle),
                                     ),
-                                  ),
-                                ],
+                                    const SizedBox(width: 5),
+                                    Text(
+                                      '互动白板',
+                                      style: theme.textTheme.labelSmall?.copyWith(
+                                        color: boardPalette.inkSecondary,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                  ],
+                                ),
                               ),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 8),
+                              const SizedBox(width: 8),
+                              Flexible(
+                                child: Text(
+                                  boardPalette.isDark ? '护眼黑板' : '暖白板',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: theme.textTheme.labelSmall?.copyWith(color: boardPalette.inkMuted),
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 8),
+                        ],
                         Text(
-                          '互动白板',
+                          onDismissTutorial != null ? '交互白板教程' : (EduDeskGlass.simplified(theme) ? '互动白板' : '边写边讲 · 手写验算'),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: theme.textTheme.titleMedium?.copyWith(
-                            color: boardPalette.inkPrimary,
-                            fontWeight: FontWeight.w700,
-                          ),
+                          style: theme.textTheme.titleMedium?.copyWith(color: cardInk, fontWeight: FontWeight.w700),
                         ),
-                        const SizedBox(height: 3),
-                        Text(
-                          '边写边讲，随时追问',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: theme.textTheme.bodySmall?.copyWith(
-                            color: boardPalette.inkSecondary,
-                            height: 1.4,
+                        if (!EduDeskGlass.simplified(theme)) ...[
+                          const SizedBox(height: 3),
+                          Text(
+                            '跟着板书推导，遇到难点随时提问。',
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.bodySmall?.copyWith(color: boardPalette.inkSecondary, height: 1.4),
                           ),
-                        ),
+                        ],
                         const SizedBox(height: 10),
                         Wrap(
                           spacing: 8,
@@ -1569,30 +1523,30 @@ class _CompactBoardHeroCard extends StatelessWidget {
                               key: EduStudyDesk.compactBoardLectureKey,
                               onPressed: lectureHandler,
                               style: FilledButton.styleFrom(
-                                backgroundColor: boardPalette.accent,
-                                foregroundColor: boardPalette.onAccent,
-                                minimumSize: const Size(0, 34),
+                                backgroundColor: theme.colorScheme.primaryContainer,
+                                foregroundColor: theme.colorScheme.onPrimaryContainer,
+                                minimumSize: const Size(0, 44),
                                 padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 6),
-                                shape: const StadiumBorder(),
-                                textStyle: theme.textTheme.labelMedium?.copyWith(fontWeight: FontWeight.w700),
+                                shape: const RoundedRectangleBorder(borderRadius: AppShape.radiusMd),
+                                textStyle: theme.textTheme.labelLarge?.copyWith(fontWeight: FontWeight.w700),
                               ),
                               icon: const Icon(AppIcons.play, size: 13),
-                              label: const Text('开始讲解'),
+                              label: const Text('播放讲解'),
                             ),
                             OutlinedButton.icon(
                               key: EduStudyDesk.compactBoardOpenKey,
                               onPressed: openHandler,
                               style: OutlinedButton.styleFrom(
-                                backgroundColor: boardPalette.secondaryBtnBg,
-                                foregroundColor: boardPalette.inkPrimary,
-                                side: BorderSide(color: boardPalette.secondaryBtnBorder),
-                                minimumSize: const Size(0, 34),
+                                backgroundColor: Colors.transparent,
+                                foregroundColor: cardInk,
+                                side: BorderSide(color: theme.colorScheme.outlineVariant),
+                                minimumSize: const Size(0, 44),
                                 padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                                shape: const StadiumBorder(),
-                                textStyle: theme.textTheme.labelMedium?.copyWith(fontWeight: FontWeight.w600),
+                                shape: const RoundedRectangleBorder(borderRadius: AppShape.radiusMd),
+                                textStyle: theme.textTheme.labelLarge?.copyWith(fontWeight: FontWeight.w600),
                               ),
-                              icon: Icon(AppIcons.fullscreen, size: 13, color: boardPalette.inkSecondary),
-                              label: const Text('展开'),
+                              icon: const Icon(AppIcons.fullscreen, size: 13),
+                              label: const Text('打开白板'),
                             ),
                             if (onDismissTutorial != null)
                               TextButton(
@@ -1604,7 +1558,7 @@ class _CompactBoardHeroCard extends StatelessWidget {
                                       }
                                     : null,
                                 style: TextButton.styleFrom(
-                                  foregroundColor: boardPalette.inkMuted,
+                                  foregroundColor: cardInk,
                                   minimumSize: const Size(0, 34),
                                   padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
                                   shape: const StadiumBorder(),
@@ -1631,12 +1585,7 @@ class _CompactBoardHeroCard extends StatelessWidget {
 // ── Compact Rail Intake Tile (256dp Split Rail) ───────────────────────────────
 
 class _CompactImportTile extends StatelessWidget {
-  const _CompactImportTile({
-    super.key,
-    required this.palette,
-    required this.enabled,
-    required this.onTap,
-  });
+  const _CompactImportTile({super.key, required this.palette, required this.enabled, required this.onTap});
 
   final _DeskPalette palette;
   final bool enabled;
@@ -1655,7 +1604,7 @@ class _CompactImportTile extends StatelessWidget {
     return Semantics(
       button: true,
       enabled: tap != null,
-      label: '一拍或一拖进卷，自动遮答案，读出第 1 题就开练',
+      label: '导入资料，选择文件、上传图片或粘贴题目',
       excludeSemantics: true,
       onTap: tap,
       child: Pressable(
@@ -1704,16 +1653,15 @@ class _CompactImportTile extends StatelessWidget {
                               fontSize: 13,
                             ),
                           ),
-                          const SizedBox(height: 1),
-                          Text(
-                            '自动遮答案',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: theme.textTheme.labelSmall?.copyWith(
-                              color: palette.inkMuted,
-                              fontSize: 11,
+                          if (!palette.simplified) ...[
+                            const SizedBox(height: 1),
+                            Text(
+                              '文件、图片或文字',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: theme.textTheme.labelSmall?.copyWith(color: palette.inkMuted, fontSize: 12),
                             ),
-                          ),
+                          ],
                         ],
                       ),
                     ),
@@ -1753,7 +1701,7 @@ class _SubjectNotebookShelf extends StatelessWidget {
     if (subjects.isEmpty) {
       return Container(
         key: EduStudyDesk.subjectShelfEmptyKey,
-        padding: EdgeInsets.symmetric(horizontal: compact ? 8 : 10, vertical: compact ? 6 : 7),
+        padding: EdgeInsets.symmetric(horizontal: compact ? 8 : 10, vertical: 13),
         decoration: BoxDecoration(
           color: palette.paperCardMuted.withValues(alpha: 0.65),
           borderRadius: BorderRadius.circular(AppShape.sm),
@@ -1769,7 +1717,8 @@ class _SubjectNotebookShelf extends StatelessWidget {
                 overflow: TextOverflow.ellipsis,
                 style: theme.textTheme.bodySmall?.copyWith(
                   color: palette.inkMuted,
-                  fontSize: compact ? 11.5 : 12.5,
+                  fontSize: compact ? 12 : 13,
+                  height: 1.5,
                 ),
               ),
             ),
@@ -1788,16 +1737,10 @@ class _SubjectNotebookShelf extends StatelessWidget {
             const SizedBox(width: 6),
             Text(
               '科目书架',
-              style: theme.textTheme.labelMedium?.copyWith(
-                color: palette.inkSecondary,
-                fontWeight: FontWeight.w700,
-              ),
+              style: theme.textTheme.labelMedium?.copyWith(color: palette.inkSecondary, fontWeight: FontWeight.w700),
             ),
             const SizedBox(width: 6),
-            Text(
-              '${subjects.length} 科',
-              style: theme.textTheme.labelSmall?.copyWith(color: palette.inkMuted),
-            ),
+            Text('${subjects.length} 科', style: theme.textTheme.labelSmall?.copyWith(color: palette.inkMuted)),
           ],
         ),
         SizedBox(height: compact ? 7 : 8),
@@ -1850,7 +1793,7 @@ class _SubjectNotebookTab extends StatelessWidget {
 
   String get _metaSummary {
     final parts = <String>[];
-    if (subject.pendingCount > 0) parts.add('待过 ${subject.pendingCount}');
+    if (subject.pendingCount > 0) parts.add('待练 ${subject.pendingCount}');
     if (subject.dueRetestCount > 0) parts.add('复测 ${subject.dueRetestCount}');
     if (parts.isEmpty && subject.materialCount > 0) parts.add('${subject.materialCount} 份资料');
     if (parts.isEmpty) parts.add('已整理');
@@ -1870,11 +1813,7 @@ class _SubjectNotebookTab extends StatelessWidget {
           }
         : null;
 
-    final semanticsParts = [
-      subject.name,
-      ?exam,
-      _metaSummary,
-    ];
+    final semanticsParts = [subject.name, ?exam, _metaSummary];
 
     return Semantics(
       button: true,
@@ -1885,10 +1824,7 @@ class _SubjectNotebookTab extends StatelessWidget {
       child: Pressable(
         enabled: tap != null,
         child: ConstrainedBox(
-          constraints: BoxConstraints(
-            minWidth: compact ? 116 : 138,
-            maxWidth: compact ? 172 : 216,
-          ),
+          constraints: BoxConstraints(minWidth: compact ? 116 : 138, maxWidth: compact ? 172 : 216),
           child: Material(
             color: palette.paperCard,
             shape: AppShape.outlined(palette.hairline, radius: AppShape.md, width: 0.85),
@@ -1944,7 +1880,7 @@ class _SubjectNotebookTab extends StatelessWidget {
                                     style: theme.textTheme.labelSmall?.copyWith(
                                       color: examUrgent ? palette.warmAmberFg : palette.inkMuted,
                                       fontWeight: FontWeight.w700,
-                                      fontSize: 10.5,
+                                      fontSize: 12,
                                     ),
                                   ),
                                 ),
@@ -1959,7 +1895,7 @@ class _SubjectNotebookTab extends StatelessWidget {
                             style: theme.textTheme.labelSmall?.copyWith(
                               color: subject.dueRetestCount > 0 ? palette.warmAmberIcon : palette.inkMuted,
                               fontWeight: subject.dueRetestCount > 0 ? FontWeight.w600 : FontWeight.w500,
-                              fontSize: compact ? 11 : 11.5,
+                              fontSize: 12,
                             ),
                           ),
                         ],
@@ -2029,7 +1965,7 @@ class _FocusedStartersBlock extends StatelessWidget {
       spacing: 8,
       runSpacing: 8,
       children: [
-        for (final starter in eduDeskQuickStarters)
+        for (final starter in eduDeskQuickStarters.where((s) => !s.triggersSprint || onStartSprint == null))
           _StarterPill(
             key: starter.key,
             starter: starter,
@@ -2069,7 +2005,10 @@ class _StarterPill extends StatelessWidget {
 
     final borderShape = expand
         ? AppShape.outlined(palette.hairline, radius: AppShape.md, width: 0.85)
-        : StadiumBorder(side: BorderSide(color: palette.hairline, width: 0.85));
+        : RoundedRectangleBorder(
+            borderRadius: AppShape.radiusMd,
+            side: BorderSide(color: palette.hairline, width: 0.85),
+          );
 
     return Semantics(
       button: true,
@@ -2087,21 +2026,17 @@ class _StarterPill extends StatelessWidget {
             onTap: tap,
             customBorder: borderShape,
             child: Padding(
-              padding: EdgeInsets.symmetric(
-                horizontal: expand ? 10 : 12,
-                vertical: expand ? 8 : 7,
-              ),
+              padding: EdgeInsets.symmetric(horizontal: expand ? 10 : 12, vertical: 10),
               child: Row(
                 mainAxisSize: expand ? MainAxisSize.max : MainAxisSize.min,
                 children: [
                   Container(
                     width: 24,
                     height: 24,
-                    decoration: BoxDecoration(
-                      color: bg.withValues(alpha: palette.isDark ? 0.72 : 0.90),
-                      shape: BoxShape.circle,
-                    ),
-                    child: Icon(starter.icon, size: 13.5, color: fg),
+                    decoration: palette.simplified
+                        ? null
+                        : BoxDecoration(color: bg.withValues(alpha: 0.90), shape: BoxShape.circle),
+                    child: Icon(starter.icon, size: 15, color: fg),
                   ),
                   const SizedBox(width: 8),
                   if (expand)

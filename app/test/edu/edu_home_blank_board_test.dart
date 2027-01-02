@@ -531,14 +531,14 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('open-txt')));
       await tester.pumpAndSettle();
       expect(find.text('高数习题.txt'), findsOneWidget);
-      expect(find.text('直接上白板讲'), findsOneWidget);
+      expect(find.text('白板讲解'), findsOneWidget);
       await tester.tap(find.byTooltip('关闭'));
       await tester.pumpAndSettle();
 
       await tester.tap(find.byKey(const ValueKey('open-img')));
       await tester.pumpAndSettle();
       expect(find.text('错题拍照.png'), findsOneWidget);
-      expect(find.text('直接上白板讲'), findsOneWidget);
+      expect(find.text('白板讲解'), findsOneWidget);
     });
   });
 
@@ -863,7 +863,7 @@ void main() {
 
       expect(find.byType(EduMaterialIntakeSheet), findsOneWidget);
       expect(find.text('概率论期中卷.txt'), findsOneWidget);
-      expect(find.text('直接上白板讲'), findsOneWidget);
+      expect(find.text('白板讲解'), findsOneWidget);
 
       // While the intake dialog is covering the home route, a second OS drop
       // must not open a duplicate sheet underneath it.

@@ -192,7 +192,7 @@ bash tooling/desktop/macos/build-client.sh
 
 ## Known Boundaries
 
-- **Prerelease & signing**: The current public release (`v0.5.0-alpha`) is an early prerelease; back up important study records before upgrading and verify downloads against `SHA256SUMS.txt`. The Android `arm64-v8a` APK uses an **Android Debug** signature for sideload testing (an existing install signed with a different key cannot be upgraded in place), and the Apple Silicon macOS ZIP uses a local **ad-hoc** signature without Apple notarization (Gatekeeper may warn on first launch).
+- **Prerelease and signing.** Download and install [v0.7.0-alpha](https://github.com/PolyPilot-Lab/dsh-edu/releases/tag/v0.7.0-alpha) manually. Back up important study records before upgrading and verify downloads against `SHA256SUMS.txt`. The Android `arm64-v8a` APK uses an **Android Debug** signature for sideload testing (an existing install signed with a different key cannot be upgraded in place), and the Apple Silicon macOS ZIP uses a local **ad-hoc** signature without Apple notarization (Gatekeeper may warn on first launch).
 - **Distribution**: Android inherits `targetSdk = 28` for local rootfs execution (sideload APK only; not eligible for Google Play). iOS requires self-signed IPA; HarmonyOS requires sideloaded HAP.
 - The DSH runtime, document parser, math verifier, and study ledger run locally. **AI explanations, handwriting feedback, and new practice problems require an internet connection.** Your model provider receives the content you send and may charge for usage.
 - **Edge TTS**: Relies on Microsoft's unofficial Read Aloud WebSocket endpoint (internet required; falls back to system TTS with staggered cue timing on error).

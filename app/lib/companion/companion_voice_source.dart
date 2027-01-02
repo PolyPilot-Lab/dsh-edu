@@ -512,7 +512,7 @@ class CompanionVoiceError implements Exception {
 
 @immutable
 class CompanionVoiceAudio {
-  const CompanionVoiceAudio(this.bytes, this.ext, {this.boundaries});
+  const CompanionVoiceAudio(this.bytes, this.ext, {this.boundaries, this.durationMs});
 
   final Uint8List bytes;
 
@@ -521,6 +521,10 @@ class CompanionVoiceAudio {
 
   /// Optional millisecond word boundaries (populated by Edge TTS).
   final List<EdgeWordBoundary>? boundaries;
+
+  /// Optional total audio duration in milliseconds (inferred from word
+  /// boundaries or parsed MP3 frames when boundaries are absent).
+  final int? durationMs;
 }
 
 /// The format [bytes] are in, by their first bytes.
@@ -551,10 +555,12 @@ Future<CompanionVoiceAudio> fetchCompanionVoice(
       timeout: timeout,
       cancel: cancel,
     );
+    final inferredDuration = result.inferredDurationMs;
     return CompanionVoiceAudio(
       result.audio.bytes,
       result.audio.ext,
       boundaries: result.boundaries.isEmpty ? null : result.boundaries,
+      durationMs: inferredDuration > 0 ? inferredDuration : null,
     );
   }
   if (settings.source == CompanionVoiceSource.deepseek) return fetchDeepSeekCompanionVoice(settings, text, deepseek, timeout: timeout);

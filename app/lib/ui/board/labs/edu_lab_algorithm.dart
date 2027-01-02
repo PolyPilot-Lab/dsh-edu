@@ -17,7 +17,7 @@ import '../../../feel/feel.dart';
 import '../../common/stylus_slider.dart';
 import '../../theme/app_icons.dart';
 import '../../theme/theme.dart';
-import '../edu_board_labs.dart' show EduBoardInteractiveZone;
+import '../edu_board_interaction.dart';
 
 class EduAlgorithmLabWidget extends StatefulWidget {
   const EduAlgorithmLabWidget({
@@ -227,6 +227,7 @@ class _EduAlgorithmLabWidgetState extends State<EduAlgorithmLabWidget> {
                   accentColor: pal.amber,
                   onTap: () {
                     Feel.tick();
+                    EduBoardGestureLock.edited(context);
                     setState(() => _poeEnabled = !_poeEnabled);
                   },
                 ),

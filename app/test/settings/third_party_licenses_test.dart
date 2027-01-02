@@ -12,6 +12,7 @@ import 'package:flutter_test/flutter_test.dart';
 /// Package name → a line its entry must carry, also found in THIRD_PARTY_NOTICES.md.
 const _expected = <String, String>{
   'Google ML Kit Text Recognition (Chinese)': 'com.google.mlkit:text-recognition-chinese:16.0.1',
+  'Bamboo (photograph)': 'https://www.flickr.com/photos/116243018@N08/24534495905',
   'PiPilot': 'Copyright (c) 2026 CikeSeven',
   'Unicode Character Database (15.0.0)': 'Copyright © 1991-2026 Unicode, Inc.',
   'DeepSeek Harness': 'Copyright (c) 2026 DeepSeek',
@@ -40,6 +41,7 @@ const _expected = <String, String>{
   'Material Icons': 'Google',
   'discourse-emojis': 'Joffrey Jaffeux',
   'Lobe Icons': 'Copyright (c) 2023 LobeHub',
+  'Outfit': 'Copyright 2021 The Outfit Project Authors (https://github.com/Outfitio/Outfit-Fonts)',
   'JetBrains Mono': 'Copyright 2020 The JetBrains Mono Project Authors',
   'Noto Serif SC': '© 2017-2023 Adobe (http://www.adobe.com/)',
   'Cormorant Garamond': 'Copyright 2015 The Cormorant Project Authors',
@@ -224,7 +226,7 @@ void main() {
     expect(textOf('flutter_webrtc'), contains(_mit));
     expect(textOf('WebRTC'), allOf(contains('Neither the name of Google'), contains('Additional IP Rights Grant')));
     expect(textOf('XZ for Java'), contains('Permission to use, copy, modify, and/or distribute'));
-    for (final font in ['JetBrains Mono', 'Noto Serif SC', 'Cormorant Garamond', 'Edu Hand CN', 'Caveat']) {
+    for (final font in ['Outfit', 'JetBrains Mono', 'Noto Serif SC', 'Cormorant Garamond', 'Edu Hand CN', 'Caveat']) {
       expect(textOf(font), contains('SIL OPEN FONT LICENSE Version 1.1'), reason: font);
     }
     expect(textOf('Unicode Character Database (15.0.0)'), File('tool/unicode-15.0-LICENSE.txt').readAsStringSync());

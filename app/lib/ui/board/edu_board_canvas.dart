@@ -24,12 +24,14 @@ import '../../board/edu_board_lasso.dart';
 import '../../board/edu_board_layout.dart';
 import '../../board/edu_board_model.dart';
 import '../../board/edu_board_patch.dart' show EduBoardBranchLink;
+import '../../board/edu_board_visual_frame.dart';
 import '../../feel/feel.dart';
 import '../common/stylus_slider.dart';
 import '../theme/typography.dart';
 import 'edu_board_card.dart' show EduBoardCardAnchors;
+import '../edu/edu_studio_tokens.dart';
 import 'edu_board_ink_renderer.dart';
-import 'edu_board_labs.dart';
+import 'edu_board_interaction.dart';
 import 'edu_board_motion.dart';
 
 /// Animated render state of one AI teacher dynamic annotation on the whiteboard.
@@ -81,6 +83,9 @@ class EduBoardCanvas extends StatefulWidget {
     this.stepAnchors = const {},
     this.anchorVersion = 0,
     this.onInteractiveTouch,
+    this.onInteractionContact,
+    this.onLiveEdit,
+    this.onVisualUsable,
     this.branchLinks = const [],
     this.cueOverlayListenable,
     this.teacherCuesGetter,
@@ -127,6 +132,9 @@ class EduBoardCanvas extends StatefulWidget {
 
   /// Fired when the user begins interacting with an embedded lab/slider control.
   final VoidCallback? onInteractiveTouch;
+  final EduBoardContactCallback? onInteractionContact;
+  final ValueChanged<String>? onLiveEdit;
+  final EduVisualUsabilityCallback? onVisualUsable;
 
   /// Spatial side-branch connectors drawn as curved dashed arrows with label pills.
   final List<EduBoardBranchLink> branchLinks;
@@ -211,7 +219,10 @@ class _EduBoardCanvasState extends State<EduBoardCanvas> with TickerProviderStat
   Rect? _lassoMorphRect;
   String? _lassoMorphStepId;
 
-  bool _childLocked = false;
+  bool get _childLocked => _contacts.isNotEmpty;
+  int? _routedPointer;
+  final _contacts = <EduBoardInteractionContact, int>{};
+  final _edits = <EduBoardInteractionContact>{};
   bool _panning = false;
   bool _drawing = false;
   bool _lasering = false;
@@ -245,11 +256,13 @@ class _EduBoardCanvasState extends State<EduBoardCanvas> with TickerProviderStat
   }
 
   void _resetInput(EduInkController ink) {
+    _cancelContacts();
     _cancelPendingPen();
     if (_tapTimer != null || _drawing) ink.cancel();
     _deferredInk = null;
     _activeStylusPointer = null;
     _controlPointer = null;
+    _routedPointer = null;
     _activeTipWorld = null;
     _drawing = false;
     _pointers.clear();
@@ -433,8 +446,62 @@ class _EduBoardCanvasState extends State<EduBoardCanvas> with TickerProviderStat
     pen?.entry.resolve(GestureDisposition.rejected);
   }
 
+  bool _acceptsContact(PointerDownEvent event) =>
+      _activeStylusPointer == null &&
+      (event.kind == PointerDeviceKind.stylus || event.kind == PointerDeviceKind.invertedStylus ||
+          event.buttons == 0 || event.buttons & kPrimaryButton != 0);
+
+  // Gesture recognizers report the edit after the raw event has traversed
+  // the canvas. Ink commits in its own listener and supplies its pointer.
+  void _onChildEdit(String stepId, String componentId, int? pointerId) {
+    final pointer = pointerId ?? _routedPointer;
+    if (pointer == null) {
+      // Keyboard and picker edits arrive after the original gesture has ended.
+      if (componentId == EduBoardVisualTarget.embeddedUi.name) widget.onLiveEdit?.call(stepId);
+      return;
+    }
+    final contact = EduBoardInteractionContact(stepId: stepId, componentId: componentId, pointerId: pointer);
+    if (_contacts.containsKey(contact)) _edits.add(contact);
+  }
+
+  void _onContact(EduBoardInteractionContact contact, EduBoardContactPhase phase) {
+    if (phase == EduBoardContactPhase.down) {
+      _contacts.update(contact, (count) => count + 1, ifAbsent: () => 1);
+      widget.onInteractionContact?.call(contact, phase);
+    } else if (phase == EduBoardContactPhase.up) {
+      // Flutter resolves tap/drag callbacks after routing the raw pointer up.
+      // Keep the inhibitor until the winning control can report its edit.
+      scheduleMicrotask(() => _releaseContact(contact, cancelled: false));
+    } else {
+      _releaseContact(contact, cancelled: true);
+    }
+  }
+
+  void _releaseContact(EduBoardInteractionContact contact, {required bool cancelled}) {
+    final count = _contacts[contact];
+    if (count == null) return;
+    final edited = count == 1 && _edits.remove(contact);
+    if (count == 1) {
+      _contacts.remove(contact);
+    } else {
+      _contacts[contact] = count - 1;
+    }
+    widget.onInteractionContact?.call(
+      contact,
+      cancelled ? EduBoardContactPhase.cancel : edited ? EduBoardContactPhase.edited : EduBoardContactPhase.up,
+    );
+  }
+
+  void _cancelContacts({int? exceptPointer}) {
+    for (final entry in _contacts.entries.toList()) {
+      if (entry.key.pointerId == exceptPointer) continue;
+      for (var i = 0; i < entry.value; i++) {
+        _releaseContact(entry.key, cancelled: true);
+      }
+    }
+  }
+
   void _onChildLock(bool locked) {
-    _childLocked = locked;
     if (locked) {
       widget.onInteractiveTouch?.call();
       if (_panning) {
@@ -471,7 +538,15 @@ class _EduBoardCanvasState extends State<EduBoardCanvas> with TickerProviderStat
     }
   }
 
+  // Recognizers run synchronously after the raw listener. A later keyboard
+  // edit is independent even if a finger is still touching the canvas.
+  void _routePointer(int pointer) {
+    if (_routedPointer == null) scheduleMicrotask(() => _routedPointer = null);
+    _routedPointer = pointer;
+  }
+
   void _handlePointerDown(PointerDownEvent e) {
+    _routePointer(e.pointer);
     final isStylus = e.kind == PointerDeviceKind.stylus || e.kind == PointerDeviceKind.invertedStylus;
     // Android can report just the barrel button bits on pen contact.
     if (!isStylus && e.buttons != 0 && (e.buttons & kPrimaryButton) == 0) return;
@@ -500,6 +575,7 @@ class _EduBoardCanvasState extends State<EduBoardCanvas> with TickerProviderStat
 
     // Preempt a resting palm, including any tentative touch stroke or pinch.
     if (isStylus) {
+      _cancelContacts(exceptPointer: e.pointer);
       _pointers.clear();
       _cancelTouchInk();
       _panning = false;
@@ -648,6 +724,7 @@ class _EduBoardCanvasState extends State<EduBoardCanvas> with TickerProviderStat
   }
 
   void _handlePointerMove(PointerMoveEvent e) {
+    _routePointer(e.pointer);
     if (_controlPointer == e.pointer) return;
     final pen = _pendingPen;
     if (pen != null && pen.down.pointer == e.pointer) {
@@ -678,6 +755,7 @@ class _EduBoardCanvasState extends State<EduBoardCanvas> with TickerProviderStat
         if (!_gestureTracker.isPinching) return;
         if (!_pinchMovedNotified) {
           _pinchMovedNotified = true;
+          _cancelContacts();
           widget.onUserMoved();
         }
         final pts = _pointers.values.toList();
@@ -736,6 +814,7 @@ class _EduBoardCanvasState extends State<EduBoardCanvas> with TickerProviderStat
   }
 
   void _handlePointerUpOrCancel(PointerEvent e, {required bool cancelled}) {
+    _routePointer(e.pointer);
     if (_pendingPen?.down.pointer == e.pointer) {
       if (!cancelled) {
         // Flutter sweeps unresolved taps after the up event has been routed.
@@ -927,14 +1006,16 @@ class _EduBoardCanvasState extends State<EduBoardCanvas> with TickerProviderStat
     final chalk = widget.surface == EduBoardSurface.chalkboard;
     final darkBoard = chalk;
 
-    final paperColor = switch (widget.surface) {
+    final desk = theme.extension<EduStudioPalette>();
+    final studio = desk?.isDark == chalk ? desk : null;
+    final paperColor = studio?.boardPaper ?? switch (widget.surface) {
       EduBoardSurface.chalkboard => const Color(0xFF182822),
       EduBoardSurface.gridPaper => const Color(0xFFF6F9FC),
       EduBoardSurface.whiteboard => const Color(0xFFFAF9F5),
     };
-    final accentColor = chalk ? const Color(0xFF7CC4FF) : scheme.primary;
-    final headerTextColor = chalk ? const Color(0xFFEAF4EE) : scheme.onSurface;
-    final dividerColor = chalk ? const Color(0xFF3A574B) : scheme.outlineVariant.withValues(alpha: 0.72);
+    final accentColor = studio?.accent ?? (chalk ? const Color(0xFF7CC4FF) : scheme.primary);
+    final headerTextColor = studio?.ink ?? (chalk ? const Color(0xFFEAF4EE) : scheme.onSurface);
+    final dividerColor = studio?.hairline ?? (chalk ? const Color(0xFF3A574B) : scheme.outlineVariant.withValues(alpha: 0.72));
     final drawingMode =
         ((_isInkTool || widget.tool == EduBoardTool.laser) && !widget.stylusOnly) || widget.tool == EduBoardTool.lasso;
 
@@ -980,10 +1061,18 @@ class _EduBoardCanvasState extends State<EduBoardCanvas> with TickerProviderStat
           width: placed.rect.width,
           child: _MeasureHeight(
             onHeight: (h) => widget.onCardMeasured(placed.step.id, h),
-            child: widget.cardBuilder(
-              context,
-              placed.step,
-              placed.step.id == widget.activeStepId,
+            child: EduBoardGestureLock(
+              stepId: placed.step.id,
+              onLockChanged: _onChildLock,
+              acceptsPointer: _acceptsContact,
+              onContact: _onContact,
+              onVisualUsable: drawingMode ? null : widget.onVisualUsable,
+              onEdit: _onChildEdit,
+              child: widget.cardBuilder(
+                context,
+                placed.step,
+                placed.step.id == widget.activeStepId,
+              ),
             ),
           ),
         ),
@@ -1005,6 +1094,7 @@ class _EduBoardCanvasState extends State<EduBoardCanvas> with TickerProviderStat
                 camera: cam,
                 surface: widget.surface,
                 systemDark: darkBoard,
+                grid: studio?.boardGrid,
               ),
             ),
           ),
@@ -1136,7 +1226,7 @@ class _EduBoardCanvasState extends State<EduBoardCanvas> with TickerProviderStat
                       stepRects: stepRects,
                       columnTopStepRects: columnTopStepRects,
                       accentColor: accentColor,
-                      pillBg: chalk ? const Color(0xFF1F362E) : paperColor,
+                      pillBg: studio?.surfaceContainer ?? (chalk ? const Color(0xFF1F362E) : paperColor),
                       textColor: chalk ? const Color(0xFFE7F5EE) : scheme.onSurface,
                       labelStyle: theme.textTheme.labelSmall!,
                     ),
@@ -1255,18 +1345,15 @@ class _EduBoardCanvasState extends State<EduBoardCanvas> with TickerProviderStat
               onPointerCancel: (e) => _handlePointerUpOrCancel(e, cancelled: true),
               onPointerSignal: _handlePointerSignal,
               child: ClipRect(
-                child: EduBoardGestureLock(
-                  onLockChanged: _onChildLock,
-                  child: StylusControlScope(
-                    claim: _claimControl,
-                    penWrites: widget.stylusOnly && _isInkTool,
-                    child: widget.cameraListenable != null
-                        ? ValueListenableBuilder<EduBoardCamera>(
-                            valueListenable: widget.cameraListenable!,
-                            builder: (_, cam, _) => buildViewportStack(viewport, cam),
-                          )
-                        : buildViewportStack(viewport, widget.camera),
-                  ),
+                child: StylusControlScope(
+                  claim: _claimControl,
+                  penWrites: widget.stylusOnly && _isInkTool,
+                  child: widget.cameraListenable != null
+                      ? ValueListenableBuilder<EduBoardCamera>(
+                          valueListenable: widget.cameraListenable!,
+                          builder: (_, cam, _) => buildViewportStack(viewport, cam),
+                        )
+                      : buildViewportStack(viewport, widget.camera),
                 ),
               ),
             ),
@@ -1282,11 +1369,13 @@ class _BoardSurfacePainter extends CustomPainter {
     required this.camera,
     required this.surface,
     required this.systemDark,
+    required this.grid,
   });
 
   final EduBoardCamera camera;
   final EduBoardSurface surface;
   final bool systemDark;
+  final Color? grid;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -1295,8 +1384,8 @@ class _BoardSurfacePainter extends CustomPainter {
     final oy = camera.y % step;
 
     if (surface == EduBoardSurface.gridPaper) {
-      final minorColor = systemDark ? const Color(0xFF1F2D3D) : const Color(0xFFE3ECF6);
-      final majorColor = systemDark ? const Color(0xFF2A3E54) : const Color(0xFFC8D9EC);
+      final minorColor = grid?.withValues(alpha: 0.5) ?? (systemDark ? const Color(0xFF1F2D3D) : const Color(0xFFE3ECF6));
+      final majorColor = grid ?? (systemDark ? const Color(0xFF2A3E54) : const Color(0xFFC8D9EC));
       final minorPaint = Paint()
         ..color = minorColor
         ..strokeWidth = 0.85;
@@ -1322,7 +1411,7 @@ class _BoardSurfacePainter extends CustomPainter {
       return;
     }
 
-    final dotColor = switch (surface) {
+    final dotColor = grid ?? switch (surface) {
       EduBoardSurface.chalkboard => const Color(0xFF2E473E),
       EduBoardSurface.whiteboard => systemDark ? const Color(0xFF2B3A4C) : const Color(0xFFD5DCE5),
       EduBoardSurface.gridPaper => const Color(0xFFD5DCE5),
@@ -1342,7 +1431,7 @@ class _BoardSurfacePainter extends CustomPainter {
       old.camera.y != camera.y ||
       old.camera.zoom != camera.zoom ||
       old.surface != surface ||
-      old.systemDark != systemDark;
+      old.grid != grid || old.systemDark != systemDark;
 }
 
 class _MarkerUnderlinePainter extends CustomPainter {

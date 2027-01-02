@@ -197,6 +197,114 @@ final class EdgeWordBoundary {
   String toString() => 'EdgeWordBoundary($offsetMs..${endMs}ms, "$text")';
 }
 
+/// Estimates audio duration in milliseconds by walking valid MPEG-1/2/2.5 audio
+/// frames in [bytes] (skipping an optional ID3v2 header).
+///
+/// Returns `0` when [bytes] does not contain at least one complete valid MPEG
+/// audio frame (e.g. empty, truncated test stubs, or non-MP3 payloads).
+int estimateMp3DurationMs(Uint8List bytes) {
+  if (bytes.length < 4) return 0;
+
+  var offset = 0;
+  // Skip optional ID3v2 header (10 bytes + syncsafe payload size + optional footer).
+  if (bytes.length >= 10 &&
+      bytes[0] == 0x49 &&
+      bytes[1] == 0x44 &&
+      bytes[2] == 0x33 &&
+      (bytes[6] & 0x80) == 0 &&
+      (bytes[7] & 0x80) == 0 &&
+      (bytes[8] & 0x80) == 0 &&
+      (bytes[9] & 0x80) == 0) {
+    final tagSize = (bytes[6] << 21) | (bytes[7] << 14) | (bytes[8] << 7) | bytes[9];
+    final footerSize = (bytes[5] & 0x10) != 0 ? 10 : 0;
+    offset = 10 + tagSize + footerSize;
+    if (offset >= bytes.length) return 0;
+  }
+
+  const mpeg1Layer1 = [0, 32, 64, 96, 128, 160, 192, 224, 256, 288, 320, 352, 384, 416, 448];
+  const mpeg1Layer2 = [0, 32, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 384];
+  const mpeg1Layer3 = [0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320];
+  const mpeg2Layer1 = [0, 32, 48, 56, 64, 80, 96, 112, 128, 144, 160, 176, 192, 224, 256];
+  const mpeg2Layer23 = [0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160];
+
+  const srMpeg1 = [44100, 48000, 32000];
+  const srMpeg2 = [22050, 24000, 16000];
+  const srMpeg25 = [11025, 12000, 8000];
+
+  var totalSeconds = 0.0;
+  var frames = 0;
+
+  while (offset + 4 <= bytes.length) {
+    // Stop cleanly at a trailing ID3v1 tag ("TAG" in final 128 bytes).
+    if (frames > 0 &&
+        bytes.length - offset == 128 &&
+        bytes[offset] == 0x54 &&
+        bytes[offset + 1] == 0x41 &&
+        bytes[offset + 2] == 0x47) {
+      break;
+    }
+
+    final b0 = bytes[offset];
+    final b1 = bytes[offset + 1];
+    if (b0 != 0xFF || (b1 & 0xE0) != 0xE0) {
+      offset++;
+      continue;
+    }
+
+    final versionBits = (b1 >> 3) & 0x03;
+    final layerBits = (b1 >> 1) & 0x03;
+    final b2 = bytes[offset + 2];
+    final bitrateIdx = (b2 >> 4) & 0x0F;
+    final sampleRateIdx = (b2 >> 2) & 0x03;
+    final padding = (b2 >> 1) & 0x01;
+
+    if (versionBits == 1 || layerBits == 0 || bitrateIdx == 0 || bitrateIdx == 15 || sampleRateIdx == 3) {
+      offset++;
+      continue;
+    }
+
+    final isMpeg1 = versionBits == 3;
+    final bitrateKbps = switch (layerBits) {
+      3 => isMpeg1 ? mpeg1Layer1[bitrateIdx] : mpeg2Layer1[bitrateIdx],
+      2 => isMpeg1 ? mpeg1Layer2[bitrateIdx] : mpeg2Layer23[bitrateIdx],
+      1 => isMpeg1 ? mpeg1Layer3[bitrateIdx] : mpeg2Layer23[bitrateIdx],
+      _ => 0,
+    };
+    final sampleRate = switch (versionBits) {
+      3 => srMpeg1[sampleRateIdx],
+      2 => srMpeg2[sampleRateIdx],
+      0 => srMpeg25[sampleRateIdx],
+      _ => 0,
+    };
+    if (bitrateKbps <= 0 || sampleRate <= 0) {
+      offset++;
+      continue;
+    }
+
+    final samplesPerFrame = switch (layerBits) {
+      3 => 384,
+      2 => 1152,
+      1 => isMpeg1 ? 1152 : 576,
+      _ => 0,
+    };
+    final bitrateBps = bitrateKbps * 1000;
+    final frameSize = layerBits == 3
+        ? ((12 * bitrateBps) ~/ sampleRate + padding) * 4
+        : ((samplesPerFrame ~/ 8) * bitrateBps) ~/ sampleRate + padding;
+    if (frameSize < 4 || offset + frameSize > bytes.length) {
+      if (frames > 0) break;
+      offset++;
+      continue;
+    }
+
+    totalSeconds += samplesPerFrame / sampleRate;
+    frames++;
+    offset += frameSize;
+  }
+
+  return frames > 0 ? (totalSeconds * 1000).round() : 0;
+}
+
 /// Synthesized Edge TTS audio paired with its millisecond word timings.
 final class EdgeTtsSynthesisResult {
   const EdgeTtsSynthesisResult({
@@ -207,13 +315,18 @@ final class EdgeTtsSynthesisResult {
   final CompanionVoiceAudio audio;
   final List<EdgeWordBoundary> boundaries;
 
-  /// Total spoken duration inferred from the latest word boundary end, or 0.
+  /// Total spoken duration inferred from the latest word boundary end, or
+  /// falling back to the synthesized MP3 audio duration when boundaries are
+  /// absent. Returns `0` when neither is available.
   int get inferredDurationMs {
     var maxEnd = 0;
     for (final b in boundaries) {
       if (b.endMs > maxEnd) maxEnd = b.endMs;
     }
-    return maxEnd;
+    if (maxEnd > 0) return maxEnd;
+    final explicit = audio.durationMs;
+    if (explicit != null && explicit > 0) return explicit;
+    return audio.ext == 'mp3' ? estimateMp3DurationMs(audio.bytes) : 0;
   }
 }
 
@@ -863,8 +976,17 @@ Future<EdgeTtsSynthesisResult> _synthesizeEdgeTts(
     circuitEpochAtStart: circuitEpochAtStart,
     startedAt: startedAt,
   );
+  var boundaryEndMs = 0;
+  for (final b in boundaries) {
+    if (b.endMs > boundaryEndMs) boundaryEndMs = b.endMs;
+  }
+  final mp3DurationMs = boundaryEndMs > 0 ? boundaryEndMs : estimateMp3DurationMs(bytes);
   return EdgeTtsSynthesisResult(
-    audio: CompanionVoiceAudio(bytes, 'mp3'),
+    audio: CompanionVoiceAudio(
+      bytes,
+      'mp3',
+      durationMs: mp3DurationMs > 0 ? mp3DurationMs : null,
+    ),
     boundaries: List<EdgeWordBoundary>.unmodifiable(boundaries),
   );
 }
