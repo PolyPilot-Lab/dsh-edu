@@ -258,6 +258,29 @@ void main() {
     await second.cancel();
   });
 
+  for (final (lab, key) in [
+    ({'type': 'signal_wave', 'harmonics': 8}, 'wave-harmonics-slider'),
+    ({'type': 'expr_calculus', 'expr': 'sin(x)', 'xMin': -2, 'xMax': 2, 'at': 0}, 'calc-x-slider'),
+  ]) {
+    testWidgets('$key holds playback only when the learner changes the value', (tester) async {
+      final player = _player({'lab': lab});
+      final phases = <EduBoardContactPhase>[];
+      await _canvas(tester, player, onContact: (_, phase) => phases.add(phase));
+      final slider = find.byKey(ValueKey(key));
+      final initial = tester.widget<Slider>(slider).value;
+      await tester.tap(slider);
+      await tester.pump();
+      expect(tester.widget<Slider>(slider).value, initial);
+      expect(phases, isNot(contains(EduBoardContactPhase.edited)));
+      expect(player.interactionHeld, isFalse);
+      await tester.drag(slider, const Offset(90, 0));
+      await tester.pump();
+      expect(tester.widget<Slider>(slider).value, isNot(initial));
+      expect(phases, contains(EduBoardContactPhase.edited));
+      expect(player.interactionHeld, isTrue);
+    });
+  }
+
   testWidgets('tapping a geometry overlay holds without a textual interaction report', (tester) async {
     final player = _player({
       'lab': {'type': 'geometry'},

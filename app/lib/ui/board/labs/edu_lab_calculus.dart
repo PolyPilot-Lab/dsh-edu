@@ -327,6 +327,7 @@ class _ExprCalculusLabWidgetState extends State<ExprCalculusLabWidget> with Sing
                     selected: _mode == m,
                     onTap: () {
                       if (_mode == m) return;
+                      EduBoardGestureLock.edited(context);
                       Feel.tick();
                       _sweep.stop();
                       setState(() => _mode = m);
@@ -354,6 +355,8 @@ class _ExprCalculusLabWidgetState extends State<ExprCalculusLabWidget> with Sing
                     labelOf: (r) => r.label,
                     keyOf: (r) => ValueKey('calc-riemann-${r.name}'),
                     onChanged: (r) {
+                      if (_riemannRule == r) return;
+                      EduBoardGestureLock.edited(context);
                       Feel.tick();
                       setState(() => _riemannRule = r);
                       _reportCurrentState();
@@ -397,13 +400,14 @@ class _ExprCalculusLabWidgetState extends State<ExprCalculusLabWidget> with Sing
                     // Drag nearest integration bound if user touches plot in integral mode.
                     final distLo = (xVal - _lower).abs();
                     final distHi = (xVal - _upper).abs();
-                    final snapped = (xVal * 10).roundToDouble() / 10;
+                    final snapped = ((xVal * 10).roundToDouble() / 10).clamp(widget.spec.xMin, widget.spec.xMax);
+                    if (snapped == (distLo <= distHi ? _lower : _upper)) return;
                     EduBoardGestureLock.edited(context);
                     setState(() {
                       if (distLo <= distHi) {
-                        _lower = snapped.clamp(widget.spec.xMin, widget.spec.xMax);
+                        _lower = snapped;
                       } else {
-                        _upper = snapped.clamp(widget.spec.xMin, widget.spec.xMax);
+                        _upper = snapped;
                       }
                     });
                   } else {
@@ -473,7 +477,10 @@ class _ExprCalculusLabWidgetState extends State<ExprCalculusLabWidget> with Sing
                 onChanged: (v) {
                   _sweep.stop();
                   final next = v.round().clamp(1, 32);
-                  if (next != _divisions) setState(() => _divisions = next);
+                  if (next != _divisions) {
+                    EduBoardGestureLock.edited(context);
+                    setState(() => _divisions = next);
+                  }
                 },
                 onChangeEnd: (_) => _reportCurrentState(),
               ),
@@ -488,6 +495,7 @@ class _ExprCalculusLabWidgetState extends State<ExprCalculusLabWidget> with Sing
                 onChanged: (v) {
                   final next = v.round().clamp(1, 6);
                   if (next != _taylorOrder) {
+                    EduBoardGestureLock.edited(context);
                     Feel.tick();
                     setState(() => _taylorOrder = next);
                   }
@@ -1274,6 +1282,7 @@ class _SignalWaveLabWidgetState extends State<SignalWaveLabWidget> with SingleTi
                     selected: _mode == m,
                     onTap: () {
                       if (_mode == m) return;
+                      EduBoardGestureLock.edited(context);
                       Feel.tick();
                       _convAnim.stop();
                       setState(() => _mode = m);
@@ -1288,6 +1297,8 @@ class _SignalWaveLabWidgetState extends State<SignalWaveLabWidget> with SingleTi
                     labelOf: (w) => w.label,
                     keyOf: (w) => ValueKey('wave-form-${w.name}'),
                     onChanged: (w) {
+                      if (_waveform == w) return;
+                      EduBoardGestureLock.edited(context);
                       Feel.tick();
                       setState(() => _waveform = w);
                       _reportCurrentState();
@@ -1301,6 +1312,8 @@ class _SignalWaveLabWidgetState extends State<SignalWaveLabWidget> with SingleTi
                     labelOf: (s) => s.label,
                     keyOf: (s) => ValueKey('wave-kernel-${s.name}'),
                     onChanged: (s) {
+                      if (_kernelB == s) return;
+                      EduBoardGestureLock.edited(context);
                       Feel.tick();
                       setState(() => _kernelB = s);
                       _reportCurrentState();
@@ -1404,7 +1417,10 @@ class _SignalWaveLabWidgetState extends State<SignalWaveLabWidget> with SingleTi
                 divisions: 14,
                 onChanged: (v) {
                   final next = v.round().clamp(1, 15);
-                  if (next != _harmonics) setState(() => _harmonics = next);
+                  if (next != _harmonics) {
+                    EduBoardGestureLock.edited(context);
+                    setState(() => _harmonics = next);
+                  }
                 },
                 onChangeEnd: (_) => _reportCurrentState(),
               ),
@@ -1419,6 +1435,7 @@ class _SignalWaveLabWidgetState extends State<SignalWaveLabWidget> with SingleTi
                 onChanged: (v) {
                   final snapped = (v * 2).roundToDouble() / 2;
                   if (snapped != _fSample) {
+                    EduBoardGestureLock.edited(context);
                     setState(() => _fSample = snapped.clamp(1.0, 20.0));
                     _checkNyquistTransition();
                   }
@@ -1435,6 +1452,7 @@ class _SignalWaveLabWidgetState extends State<SignalWaveLabWidget> with SingleTi
                 onChanged: (v) {
                   final snapped = (v * 2).roundToDouble() / 2;
                   if (snapped != _fSignal) {
+                    EduBoardGestureLock.edited(context);
                     setState(() => _fSignal = snapped.clamp(0.5, 8.0));
                     _checkNyquistTransition();
                   }
@@ -1454,6 +1472,7 @@ class _SignalWaveLabWidgetState extends State<SignalWaveLabWidget> with SingleTi
                   _convAnim.stop();
                   final snapped = (v * 10).roundToDouble() / 10;
                   if ((snapped - _tau).abs() >= 0.01) {
+                    EduBoardGestureLock.edited(context);
                     setState(() => _tau = snapped.clamp(-4.0, 4.0));
                   }
                 },
