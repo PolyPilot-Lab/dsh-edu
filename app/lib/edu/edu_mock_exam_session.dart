@@ -1812,11 +1812,22 @@ final class _DraftFileSlot {
   int highestEpoch = 0;
 }
 
-/// Default host-scoped directory under `<ApplicationSupportDirectory>/edu_mock_exams_by_host/<scope>/`.
+/// Collision-free directory/file token derived from SHA-256 of normalized
+/// [hostScope] so distinct punctuation (`host/a` vs `host:a`) or CJK scopes
+/// (`实验室` vs `图书馆`) never collide onto the same path or queue slot.
+String eduMockExamHostScopeDirToken(String hostScope) {
+  final normalized = hostScope.trim().isEmpty ? 'local' : hostScope.trim();
+  return sha256.convert(utf8.encode(normalized)).toString();
+}
+
+/// Default host-scoped directory under
+/// `<ApplicationSupportDirectory>/edu_mock_exams_by_host/<sha256(scope)>/`.
 Future<Directory> defaultEduMockExamRootDir(String hostScope) async {
   final support = await getApplicationSupportDirectory();
-  final safeScope = _sanitizeFileToken(hostScope);
-  return Directory('${support.path}${Platform.pathSeparator}edu_mock_exams_by_host${Platform.pathSeparator}$safeScope');
+  final scopeToken = eduMockExamHostScopeDirToken(hostScope);
+  return Directory(
+    '${support.path}${Platform.pathSeparator}edu_mock_exams_by_host${Platform.pathSeparator}$scopeToken',
+  );
 }
 
 /// Single-writer atomic draft store using [EduPersistenceQueue], sibling temp
@@ -1838,21 +1849,29 @@ class EduMockExamDraftRepository {
   /// Resolves the canonical draft file for [examId] inside this host scope.
   Future<File> draftFileFor(String examId) async {
     final dir = await _rootDir();
+    final scopePrefix = eduMockExamHostScopeDirToken(hostScope).substring(0, 24);
     final safeId = _sanitizeFileToken(examId);
-    return File('${dir.path}${Platform.pathSeparator}$safeId.json');
+    return File('${dir.path}${Platform.pathSeparator}${scopePrefix}_$safeId.json');
   }
+
+  /// Atomically loads the persisted draft (if present & in-scope) together with
+  /// the highest committed epoch watermark for [examId] so callers starting a
+  /// new attempt after submit/clear or racing against an older draft always
+  /// advance past the active watermark.
+  Future<({EduMockExamDraftSnapshot? draft, int epochFloor})> loadDraftWithFloor(String examId) =>
+      _withSlot(examId, (file, slot) async {
+        final existing = await _readFromDisk(file);
+        final valid = (existing != null && existing.hostScope == hostScope && existing.examId == examId)
+            ? existing
+            : null;
+        final floor = math.max(slot.highestEpoch, valid?.epoch ?? 0);
+        slot.highestEpoch = floor;
+        return (draft: valid, epochFloor: floor);
+      });
 
   /// Loads the persisted draft for [examId], or returns `null` when absent,
   /// malformed, or belonging to a different [hostScope].
-  Future<EduMockExamDraftSnapshot?> loadDraft(String examId) => _withSlot(examId, (file, slot) async {
-    final existing = await _readFromDisk(file);
-    if (existing == null) return null;
-    if (existing.hostScope != hostScope || existing.examId != examId) return null;
-    if (existing.epoch > slot.highestEpoch) {
-      slot.highestEpoch = existing.epoch;
-    }
-    return existing;
-  });
+  Future<EduMockExamDraftSnapshot?> loadDraft(String examId) async => (await loadDraftWithFloor(examId)).draft;
 
   /// Persists [draft] atomically if and only if its [hostScope] matches and its
   /// monotonic [EduMockExamDraftSnapshot.epoch] is strictly newer than the last

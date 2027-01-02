@@ -280,6 +280,7 @@ class _EduMockExamSheetState extends State<EduMockExamSheet> with WidgetsBinding
   bool _confirmingSubmit = false;
   bool _submittedNotified = false;
   bool _syncingLedger = false;
+  int _ledgerSyncGen = 0;
   String? _ledgerSyncFeedback;
   bool _ledgerSyncError = false;
   final Set<String> _expandedReviewIds = <String>{};
@@ -318,6 +319,7 @@ class _EduMockExamSheetState extends State<EduMockExamSheet> with WidgetsBinding
       _confirmingSubmit = false;
       _submittedNotified = false;
       _syncingLedger = false;
+      _ledgerSyncGen++;
       _ledgerSyncFeedback = null;
       _ledgerSyncError = false;
       _expandedReviewIds.clear();
@@ -365,18 +367,34 @@ class _EduMockExamSheetState extends State<EduMockExamSheet> with WidgetsBinding
     final probeEpoch = _session.epoch;
     final probeExamId = _session.examId;
     final probeScope = _session.hostScope;
-    final loaded = await repo.loadDraft(probeExamId);
+    final (:draft, :epochFloor) = await repo.loadDraftWithFloor(probeExamId);
     if (!mounted) return;
-    if (loaded != null && loaded.epoch > _knownEpochFloor) {
-      _knownEpochFloor = loaded.epoch;
-    }
-    // Discard stale load if user already mutated session or changed scope.
-    if (_session.epoch != probeEpoch || _session.examId != probeExamId || _session.hostScope != probeScope) {
+    if (_session.examId != probeExamId || _session.hostScope != probeScope) {
       return;
     }
-    if (loaded != null && loaded.status == EduMockExamStatus.inProgress) {
+    if (epochFloor > _knownEpochFloor) {
+      _knownEpochFloor = epochFloor;
+    }
+    if (_session.epoch != probeEpoch) {
+      // User already started/mutated/submitted while probe was in flight: never
+      // surface the stale draft banner, but advance the live session past the
+      // discovered watermark so subsequent saves or clears are never dropped.
+      if (_session.epoch <= _knownEpochFloor) {
+        final caughtUp = _session.withMinEpoch(_knownEpochFloor, now: _now());
+        setState(() {
+          _session = caughtUp;
+        });
+        if (caughtUp.isInProgress) {
+          _persistDraftAsync(caughtUp);
+        } else if (caughtUp.isSubmitted) {
+          unawaited(repo.clearDraft(caughtUp.examId, minEpoch: caughtUp.epoch));
+        }
+      }
+      return;
+    }
+    if (draft != null && draft.status == EduMockExamStatus.inProgress) {
       setState(() {
-        _recoverableDraft = loaded;
+        _recoverableDraft = draft;
       });
     }
   }
@@ -514,6 +532,7 @@ class _EduMockExamSheetState extends State<EduMockExamSheet> with WidgetsBinding
     final handoff = report.buildMissedHandoff();
     if (handoff.isEmpty) return;
 
+    final syncGen = ++_ledgerSyncGen;
     setState(() {
       _syncingLedger = true;
       _ledgerSyncFeedback = null;
@@ -531,7 +550,7 @@ class _EduMockExamSheetState extends State<EduMockExamSheet> with WidgetsBinding
           now: _now(),
         );
       } else {
-        if (!mounted) return;
+        if (!mounted || syncGen != _ledgerSyncGen) return;
         setState(() {
           _syncingLedger = false;
           _ledgerSyncError = true;
@@ -540,7 +559,7 @@ class _EduMockExamSheetState extends State<EduMockExamSheet> with WidgetsBinding
         return;
       }
 
-      if (!mounted) return;
+      if (!mounted || syncGen != _ledgerSyncGen) return;
       setState(() {
         _syncingLedger = false;
         _ledgerSyncError = !result.ok;
@@ -549,7 +568,7 @@ class _EduMockExamSheetState extends State<EduMockExamSheet> with WidgetsBinding
             : '已写入 ${result.writtenCount} 题，${result.failedKeys.length} 题写入失败，请重试';
       });
     } catch (_) {
-      if (!mounted) return;
+      if (!mounted || syncGen != _ledgerSyncGen) return;
       setState(() {
         _syncingLedger = false;
         _ledgerSyncError = true;
@@ -574,6 +593,8 @@ class _EduMockExamSheetState extends State<EduMockExamSheet> with WidgetsBinding
       now: _now(),
     ).start(now: _now());
     _submittedNotified = false;
+    _syncingLedger = false;
+    _ledgerSyncGen++;
     _ledgerSyncFeedback = null;
     _ledgerSyncError = false;
     _expandedReviewIds.clear();

@@ -95,10 +95,10 @@ class _TrackingDraftRepo extends EduMockExamDraftRepository {
   final Completer<EduMockExamDraftSnapshot?> loaded = Completer<EduMockExamDraftSnapshot?>();
 
   @override
-  Future<EduMockExamDraftSnapshot?> loadDraft(String examId) async {
+  Future<({EduMockExamDraftSnapshot? draft, int epochFloor})> loadDraftWithFloor(String examId) async {
     if (gate != null) await gate!.future;
-    final res = await super.loadDraft(examId);
-    if (!loaded.isCompleted) loaded.complete(res);
+    final res = await super.loadDraftWithFloor(examId);
+    if (!loaded.isCompleted) loaded.complete(res.draft);
     return res;
   }
 }
@@ -262,7 +262,15 @@ void main() {
       expect(find.text('已答 1/3'), findsOneWidget);
       expect(find.text('已标待检查'), findsOneWidget);
 
-      // Case B: Slow async load finishing after user already started must not clobber live exam.
+      final draftFile = (await tester.runAsync(() => repo.draftFileFor(seed.examId)))!;
+      EduMockExamDraftSnapshot? readDraftSync() {
+        if (!draftFile.existsSync()) return null;
+        return EduMockExamDraftSnapshot.tryFromJsonString(draftFile.readAsStringSync());
+      }
+
+      // Case B (R1 Trigger B): Slow async load finishing after user already started
+      // must NOT clobber live exam AND must advance epoch past disk floor so the live
+      // session durably overwrites the stale draft on disk.
       final gate = Completer<void>();
       final delayedRepo = _TrackingDraftRepo(hostScope: 'ui-host', rootDir: () async => dir, gate: gate);
       await tester.pumpWidget(
@@ -282,13 +290,92 @@ void main() {
       await tester.pump();
       await tester.tap(find.byKey(EduMockExamSheet.startButtonKey));
       await tester.pumpAndSettle();
-      expect(find.text('已答 0/3'), findsOneWidget);
+      // Select option B (index 1) while old draft on disk still had option A (index 0) + flagged.
+      await tester.tap(find.byKey(EduMockExamSheet.optionCardKey(1)));
+      await tester.pumpAndSettle();
+      expect(find.text('已答 1/3'), findsOneWidget);
 
       gate.complete();
-      await _drainUntil(tester, () => delayedRepo.loaded.isCompleted);
-      // Active live session remains intact with 0/3 answered, never overwritten by delayed draft.
-      expect(find.text('已答 0/3'), findsOneWidget);
+      await _drainUntil(tester, () {
+        if (!delayedRepo.loaded.isCompleted) return false;
+        final snap = readDraftSync();
+        return snap != null && snap.epoch > seed.epoch && snap.responses['uq1']?.selectedOptionIndex == 1;
+      });
+      final onDiskAfterCatchUp = readDraftSync();
+      // Live UI stayed intact without stale banner, and stale disk draft was overwritten.
       expect(find.byKey(EduMockExamSheet.restoreDraftButtonKey), findsNothing);
+      expect(onDiskAfterCatchUp, isNotNull);
+      expect(onDiskAfterCatchUp!.epoch, greaterThan(seed.epoch));
+      expect(onDiskAfterCatchUp.responses['uq1']?.selectedOptionIndex, 1);
+      expect(onDiskAfterCatchUp.responses['uq1']?.flaggedForReview, isFalse);
+
+      // Case C (R1 Trigger A): Same-paper retake after submit + clearDraft must still
+      // advance past the retained epoch watermark and durably persist + restore exam #2.
+      await tester.tap(find.byKey(EduMockExamSheet.submitButtonKey));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(EduMockExamSheet.confirmSubmitButtonKey));
+      await tester.pumpAndSettle();
+      await _drainUntil(tester, () => !draftFile.existsSync());
+      expect(draftFile.existsSync(), isFalse);
+
+      final retakeRepo = _TrackingDraftRepo(hostScope: 'ui-host', rootDir: () async => dir);
+      await tester.pumpWidget(
+        _wrapStudio(
+          EduMockExamSheet(
+            key: const ValueKey('draft-case-c-retake'),
+            paperTitle: '高数期末A卷',
+            subject: '高等数学',
+            questions: _uiQuestions(),
+            draftRepository: retakeRepo,
+            hostScope: 'ui-host',
+            enableCountdownTimer: false,
+            clock: () => _fixedNow,
+          ),
+        ),
+      );
+      await _drainUntil(tester, () => retakeRepo.loaded.isCompleted);
+      expect(find.byKey(EduMockExamSheet.restoreDraftButtonKey), findsNothing);
+
+      await tester.tap(find.byKey(EduMockExamSheet.startButtonKey));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(EduMockExamSheet.optionCardKey(2)));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(EduMockExamSheet.flagButtonKey));
+      await tester.pumpAndSettle();
+
+      await _drainUntil(tester, () {
+        final snap = readDraftSync();
+        return snap != null &&
+            snap.responses['uq1']?.selectedOptionIndex == 2 &&
+            snap.responses['uq1']?.flaggedForReview == true;
+      });
+      final retakeOnDisk = readDraftSync();
+      expect(retakeOnDisk, isNotNull);
+      expect(retakeOnDisk!.responses['uq1']?.selectedOptionIndex, 2);
+      expect(retakeOnDisk.responses['uq1']?.flaggedForReview, isTrue);
+
+      // Reopen exam #2 and confirm crash recovery banner restores option C & flag cleanly.
+      final reopenRepo = _TrackingDraftRepo(hostScope: 'ui-host', rootDir: () async => dir);
+      await tester.pumpWidget(
+        _wrapStudio(
+          EduMockExamSheet(
+            key: const ValueKey('draft-case-c-reopen'),
+            paperTitle: '高数期末A卷',
+            subject: '高等数学',
+            questions: _uiQuestions(),
+            draftRepository: reopenRepo,
+            hostScope: 'ui-host',
+            enableCountdownTimer: false,
+            clock: () => _fixedNow,
+          ),
+        ),
+      );
+      await _drainUntil(tester, () => reopenRepo.loaded.isCompleted);
+      expect(find.byKey(EduMockExamSheet.restoreDraftButtonKey), findsOneWidget);
+      await tester.tap(find.byKey(EduMockExamSheet.restoreDraftButtonKey));
+      await tester.pumpAndSettle();
+      expect(find.text('已答 1/3'), findsOneWidget);
+      expect(find.text('已标待检查'), findsOneWidget);
     });
 
     testWidgets('live countdown ticks, pauses/resumes cleanly, and disposes without pending timers', (tester) async {

@@ -576,6 +576,10 @@ void main() {
       expect(await repoA.loadDraft(s3.examId), isNull);
 
       final floor = await repoA.highestCommittedEpoch(s3.examId);
+      final withFloor = await repoA.loadDraftWithFloor(s3.examId);
+      expect(withFloor.draft, isNull);
+      expect(withFloor.epochFloor, floor);
+
       final freshAttempt = EduMockExamSession.create(
         paperTitle: '试卷A',
         questions: _sampleExamQuestions().take(2).toList(),
@@ -583,6 +587,49 @@ void main() {
         now: _fixedNow,
       ).withMinEpoch(floor, now: _fixedNow).start(now: _fixedNow);
       expect(await repoA.saveDraft(freshAttempt.toDraftSnapshot()), isTrue);
+    });
+
+    test('SHA-256 host-scope tokens prevent punctuation and CJK scope directory/file collisions', () async {
+      final sharedDir = await Directory.systemTemp.createTemp('edu-mock-shared-scopes-');
+      addTearDown(() => sharedDir.delete(recursive: true));
+
+      const pairs = [
+        ('host/a', 'host:a'),
+        ('ssh://a@h:22', 'ssh://a:h@22'),
+        ('实验室', '图书馆'),
+      ];
+
+      for (final (scopeA, scopeB) in pairs) {
+        expect(eduMockExamHostScopeDirToken(scopeA), isNot(eduMockExamHostScopeDirToken(scopeB)));
+
+        final repoA = EduMockExamDraftRepository(hostScope: scopeA, rootDir: () async => sharedDir);
+        final repoB = EduMockExamDraftRepository(hostScope: scopeB, rootDir: () async => sharedDir);
+
+        final sessionA = EduMockExamSession.create(
+          paperTitle: '同卷隔离测试',
+          questions: _sampleExamQuestions().take(2).toList(),
+          hostScope: scopeA,
+          now: _fixedNow,
+        ).start(now: _fixedNow).selectOption('q1', 0, now: _fixedNow);
+
+        final sessionB = EduMockExamSession.create(
+          paperTitle: '同卷隔离测试',
+          questions: _sampleExamQuestions().take(2).toList(),
+          hostScope: scopeB,
+          now: _fixedNow,
+        ).start(now: _fixedNow).selectOption('q1', 1, now: _fixedNow);
+
+        expect(sessionA.examId, sessionB.examId);
+        expect((await repoA.draftFileFor(sessionA.examId)).path, isNot((await repoB.draftFileFor(sessionB.examId)).path));
+
+        expect(await repoA.saveDraft(sessionA.toDraftSnapshot()), isTrue);
+        expect(await repoB.saveDraft(sessionB.toDraftSnapshot()), isTrue);
+
+        final loadedA = await repoA.loadDraft(sessionA.examId);
+        final loadedB = await repoB.loadDraft(sessionB.examId);
+        expect(loadedA?.responses['q1']?.selectedOptionIndex, 0);
+        expect(loadedB?.responses['q1']?.selectedOptionIndex, 1);
+      }
     });
   });
 }
