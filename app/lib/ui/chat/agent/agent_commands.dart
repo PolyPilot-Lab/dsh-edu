@@ -24,7 +24,14 @@ import '../../theme/app_icons.dart';
 import '../slash_palette.dart' show slashIcon;
 
 /// Developer-only agent slash commands omitted in DSH-EDU mode.
-const _eduHiddenCommands = {'export'};
+const _eduHiddenCommands = {'export', 'terminal'};
+
+/// Whether a typed slash line targets an agent command hidden in DSH-EDU mode.
+bool isEduHiddenAgentCommand(String text) {
+  final parsed = parseSlashInput(text);
+  if (parsed == null) return false;
+  return _eduHiddenCommands.contains(parsed.token.toLowerCase());
+}
 
 /// What one of the App's rows does when picked.
 enum AgentSlashAction {
@@ -95,7 +102,7 @@ List<SlashCommand> agentSlashCommands(
     'resume',
     'login',
     if (channels) 'channel',
-    'terminal',
+    if (!edu) 'terminal',
     'settings',
   ];
   final group = l10n.agentSlashGroupApp;

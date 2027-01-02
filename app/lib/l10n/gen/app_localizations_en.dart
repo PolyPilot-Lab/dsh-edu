@@ -7934,6 +7934,12 @@ class L10nEn extends L10n {
   }
 
   @override
+  String get chatEduThinkingActive => 'Organizing thoughts…';
+
+  @override
+  String get chatEduThinkingReady => 'Thoughts ready';
+
+  @override
   String get commonCancel => 'Cancel';
 
   @override
@@ -30876,6 +30882,34 @@ class L10nEn extends L10n {
 
   @override
   String get statePasteFailed => 'Couldn’t read clipboard. Retry or type it in.';
+
+  @override
+  String get stateEngineAuthExpired => 'Sign-in expired. Please sign in again.';
+
+  @override
+  String get stateEngineConnectionReplaced => 'Connection was taken over on another device. Please reconnect.';
+
+  @override
+  String get stateEngineVersionIncompatible =>
+      'Host engine or remote plugin version is incompatible. Please update the host or app and try again.';
+
+  @override
+  String get stateEnginePeerIdentityMismatch => 'Device identity changed. Please verify and reconnect.';
+
+  @override
+  String get stateChatBadRequest => 'The request format was invalid. Please adjust and try again.';
+
+  @override
+  String get stateChatInternalError => 'The service ran into an internal issue. Please try again later.';
+
+  @override
+  String get stateChatUnrecognizedResponse => 'Received an unrecognized response. Please try again or update the app.';
+
+  @override
+  String get eduCommandNewLabel => 'New topic';
+
+  @override
+  String get eduCommandNewDescription => 'Start a new study topic';
 
   @override
   String get systemActionsTitle => 'System actions';

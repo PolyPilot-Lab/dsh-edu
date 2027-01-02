@@ -4,7 +4,6 @@ import 'dart:io';
 import 'package:dsh_app/l10n/l10n.dart';
 import 'package:dsh_app/plugins/native/native_state.dart';
 import 'package:dsh_app/plugins/seams/seat_state.dart';
-import 'package:dsh_app/state/chat_error_text.dart';
 import 'package:dsh_app/state/chat_state.dart';
 import 'package:dsh_app/state/engine_settings_state.dart';
 import 'package:dsh_app/state/features_state.dart';
@@ -215,10 +214,7 @@ void main() {
       h.chat.reportError('synthetic late action error');
       await pumpFrames(tester);
       expect(h.state.error, 'synthetic late action error');
-      expect(
-        find.text(chatErrorText(const DshRemoteException('gateway/internal', ''), action: appL10n.stateChatSyncInterrupted)),
-        findsOneWidget,
-      );
+      expect(find.text('对话同步中断：服务内部暂时出错，请稍后重试'), findsOneWidget);
       expect(find.text('synthetic late action error'), findsNothing);
       expect(tester.widget<Composer>(find.byType(Composer)).sessionReady, isFalse);
       expect(_writes(h), isEmpty);
@@ -265,10 +261,7 @@ void main() {
       await _pumpUntil(tester, () => accepted != null);
       await pumpFrames(tester);
       expect(accepted, isFalse);
-      final expectedModelError = chatErrorText(
-        const DshRemoteException('gateway/internal', 'synthetic late model failure'),
-        action: appL10n.stateChatModelSwitchFailed,
-      );
+      const expectedModelError = '切换模型失败：服务内部暂时出错，请稍后重试';
       expect(h.state.error, expectedModelError);
       expect(find.text(reason), findsOneWidget);
       expect(find.text(expectedModelError), findsNothing);

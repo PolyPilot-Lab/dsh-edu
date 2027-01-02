@@ -9,7 +9,6 @@ import 'package:dsh_app/l10n/l10n.dart';
 import 'package:dsh_app/runtime/runtime_bridge.dart';
 import 'package:dsh_app/runtime/runtime_state.dart';
 import 'package:dsh_app/state/attachments.dart';
-import 'package:dsh_app/state/chat_error_text.dart';
 import 'package:dsh_app/state/chat_state.dart';
 import 'package:dsh_app/state/connection_state.dart';
 import 'package:dsh_app/state/hosts_state.dart';
@@ -437,7 +436,7 @@ void main() {
     expect(_added(before).map((record) => record.message), [
       'chat_send_failure stage=prompt host=ssh category=remote_other outcome_unknown=false code=gateway/internal',
     ]);
-    expect(h.state.error, chatErrorText(h.peer.carrier.promptError!, action: appL10n.stateSendFailed));
+    expect(h.state.error, '发送失败：服务内部暂时出错，请稍后重试');
     expect(h.state.error, isNot(contains('SYNTHETIC_')));
     expect(h.state.errorDetail, 'gateway/internal\nresume failed: SYNTHETIC_MESSAGE_PRIVATE');
   });

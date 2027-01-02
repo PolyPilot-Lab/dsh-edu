@@ -7557,6 +7557,12 @@ class L10nZh extends L10n {
   }
 
   @override
+  String get chatEduThinkingActive => '正在整理思路';
+
+  @override
+  String get chatEduThinkingReady => '思路已整理';
+
+  @override
   String get commonCancel => '取消';
 
   @override
@@ -29390,6 +29396,33 @@ class L10nZh extends L10n {
 
   @override
   String get statePasteFailed => '读不到剪贴板，请重试或手动输入';
+
+  @override
+  String get stateEngineAuthExpired => '登录状态已失效，请重新登录';
+
+  @override
+  String get stateEngineConnectionReplaced => '连接已在其他设备接管，请重新连接';
+
+  @override
+  String get stateEngineVersionIncompatible => '主机引擎或远程插件版本不兼容，请更新主机或应用后再试';
+
+  @override
+  String get stateEnginePeerIdentityMismatch => '目标设备身份已变化，请重新确认后再连接';
+
+  @override
+  String get stateChatBadRequest => '请求内容格式有误，请调整后重试';
+
+  @override
+  String get stateChatInternalError => '服务内部暂时出错，请稍后重试';
+
+  @override
+  String get stateChatUnrecognizedResponse => '收到无法识别的响应，请重试或更新应用';
+
+  @override
+  String get eduCommandNewLabel => '新课题';
+
+  @override
+  String get eduCommandNewDescription => '开启一段新的学习课题';
 
   @override
   String get systemActionsTitle => '系统操作';

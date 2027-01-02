@@ -2788,6 +2788,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
           case 'terminal':
             await openTerminal(context, ref, sessionId: ref.read(currentSessionProvider));
           case 'export':
+            if (ref.read(eduEditionProvider)) return;
             final sessionId = ref.read(currentSessionProvider);
             if (sessionId == null) {
               _toast(appL10n.chatOpenChatFirst);

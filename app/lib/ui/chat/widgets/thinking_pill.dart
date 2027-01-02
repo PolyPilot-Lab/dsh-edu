@@ -90,29 +90,177 @@ class ThinkingPill extends StatefulWidget {
 }
 
 /// Internal protocol or skill tokens that must not leak into student-facing
-/// thinking previews even when surrounded by Chinese prose.
+/// thinking previews or expanded bodies even when surrounded by Chinese prose.
 final _eduInternalCotMarker = RegExp(
-  r'\bdsh-(?:board(?:-(?:patch|cue))?|ui|note)\b|\bledgerKey\b|\bledger\.mjs\b|\b(?:edu-board|edu-practice|edu-source|dsh-edu)\b|\bSKILL\.md\b',
+  r'(?<![A-Za-z0-9])(?:dsh[-_](?:board(?:[-_](?:stream|patch|cue))?|ui|app|note|edu)|'
+  r'edu[-_](?:board|practice|source|ledger|director|opt)|'
+  r'session[-_]ledger|verify[-_]math|\$?DSH_HOME|SKILL\.md|'
+  r'independent_pass|assisted_or_gap|needs_review)(?![A-Za-z0-9])|'
+  r'(?<![A-Za-z0-9])(?:[A-Za-z0-9_]*_)?ledger[-_]?key(?![A-Za-z0-9])|'
+  r'(?<![A-Za-z0-9])ledger\.mjs(?![A-Za-z0-9])|'
+  r'"(?:boardId|parentStepId|atPhrase|ledgerKey)"\s*:|'
+  r'"op"\s*:\s*"(?:branch_from|append_step|update_step)"',
   caseSensitive: false,
 );
 
-/// Whether [text] is raw English or internal-protocol CoT that must be
-/// suppressed from student-facing previews and live tickers in DSH-EDU mode.
+/// Explicit English chain-of-thought lead-ins that should always be suppressed
+/// when the student's UI locale is Chinese.
+final _eduEnglishMetaCot = RegExp(
+  r'(?:^|\n)\s*\**\s*(?:Thinking Process|Reasoning Process|Chain of Thought|Internal Thought|Step-by-step reasoning)\s*[:：]',
+  caseSensitive: false,
+);
+
+final _eduFence = RegExp(r'^ {0,3}(`{3,}|~{3,})');
+final _eduLatexCommand = RegExp(r'\\[A-Za-z]+');
+final _eduCallExpr = RegExp(r"(?<![A-Za-z0-9_])[A-Za-z_][A-Za-z0-9_']*\s*\([^()\n]{0,40}\)");
+final _eduAlphaNumFormula = RegExp(r'(?<![A-Za-z0-9_])[A-Za-z]+[0-9_][A-Za-z0-9_]*(?![A-Za-z0-9_])');
+final _eduHan = RegExp(r'\p{Script=Han}', unicode: true);
+final _eduProseLatinWord = RegExp(r"(?<![A-Za-z])[A-Za-z][a-z']+(?![A-Za-z])");
+
+/// Linear-time stripper for closed display/inline LaTeX math spans so STEM
+/// expressions do not trip EDU English-CoT suppression.
+String _stripMathSpans(String text) {
+  if (!text.contains(r'$') && !text.contains(r'\')) return text;
+  final out = StringBuffer();
+  final len = text.length;
+  var hasClosingDisplayDollar = true;
+  var hasClosingDisplayBracket = true;
+  var hasClosingInlineParen = true;
+  var i = 0;
+  while (i < len) {
+    final cu = text.codeUnitAt(i);
+    if (cu == 0x5C /* \ */ && i + 1 < len) {
+      final next = text.codeUnitAt(i + 1);
+      if (next == 0x5B /* [ */ && hasClosingDisplayBracket) {
+        final close = _findUnescaped(text, r'\]', i + 2, len);
+        if (close >= 0) {
+          out.write(' ');
+          i = close + 2;
+          continue;
+        }
+        hasClosingDisplayBracket = false;
+      } else if (next == 0x28 /* ( */ && hasClosingInlineParen) {
+        final lineEnd = _lineEnd(text, i + 2);
+        final close = _findUnescaped(text, r'\)', i + 2, lineEnd);
+        if (close >= 0) {
+          out.write(' ');
+          i = close + 2;
+          continue;
+        }
+        if (lineEnd == len) hasClosingInlineParen = false;
+      }
+      out.writeCharCode(cu);
+      out.writeCharCode(next);
+      i += 2;
+      continue;
+    }
+    if (cu == 0x24 /* $ */) {
+      if (i + 1 < len && text.codeUnitAt(i + 1) == 0x24 && hasClosingDisplayDollar) {
+        final close = _findUnescaped(text, r'$$', i + 2, len);
+        if (close >= 0) {
+          out.write(' ');
+          i = close + 2;
+          continue;
+        }
+        hasClosingDisplayDollar = false;
+      } else if (i + 1 < len && text.codeUnitAt(i + 1) != 0x24) {
+        final lineEnd = _lineEnd(text, i + 1);
+        final close = _findUnescaped(text, r'$', i + 1, lineEnd);
+        if (close > i + 1) {
+          out.write(' ');
+          i = close + 1;
+          continue;
+        }
+      }
+    }
+    out.writeCharCode(cu);
+    i++;
+  }
+  return out.toString();
+}
+
+int _lineEnd(String text, int from) {
+  final nl = text.indexOf('\n', from);
+  return nl < 0 ? text.length : nl;
+}
+
+int _findUnescaped(String text, String needle, int from, int limit) {
+  var pos = from;
+  while (pos < limit) {
+    final idx = text.indexOf(needle, pos);
+    if (idx < 0 || idx + needle.length > limit) return -1;
+    var slashes = 0;
+    for (var j = idx - 1; j >= from && text.codeUnitAt(j) == 0x5C; j--) {
+      slashes++;
+    }
+    if (slashes.isEven) return idx;
+    pos = idx + 1;
+  }
+  return -1;
+}
+
+/// Strips fenced code, inline code, LaTeX math, function calls, and STEM
+/// alphanumeric formulas before counting prose words.
+String _stripEduNonProse(String text) {
+  final buf = StringBuffer();
+  String? fence;
+  var pos = 0;
+  while (pos <= text.length) {
+    final nl = text.indexOf('\n', pos);
+    final line = nl < 0 ? text.substring(pos) : text.substring(pos, nl);
+    final marker = _eduFence.firstMatch(line);
+    if (marker != null) {
+      final run = marker[1]!;
+      if (fence == null) {
+        fence = run;
+      } else if (run.startsWith(fence) && line.substring(marker.end).trim().isEmpty) {
+        fence = null;
+      }
+    } else if (fence == null) {
+      if (buf.isNotEmpty) buf.write('\n');
+      buf.write(stripInlineCodeSpans(line));
+    }
+    if (nl < 0) break;
+    pos = nl + 1;
+  }
+  final noMath = _stripMathSpans(buf.toString());
+  return noMath
+      .replaceAll(_eduLatexCommand, ' ')
+      .replaceAll(_eduCallExpr, ' ')
+      .replaceAll(_eduAlphaNumFormula, ' ');
+}
+
+const _eduLanguageSampleHalf = 2000;
+
+bool _isEduLanguageMismatch(String text, String localeName) {
+  final sample = text.length <= _eduLanguageSampleHalf * 2
+      ? text
+      : '${text.substring(0, _eduLanguageSampleHalf)}\n${text.substring(text.length - _eduLanguageSampleHalf)}';
+  final zh = localeName.toLowerCase().startsWith('zh');
+  if (zh && _eduEnglishMetaCot.hasMatch(sample)) return true;
+  final prose = _stripEduNonProse(sample);
+  final han = _eduHan.allMatches(prose).length;
+  final enWords = _eduProseLatinWord.allMatches(prose).length;
+  if (zh) return enWords >= 3 && enWords > han;
+  return han >= 4 && han > enWords;
+}
+
+/// Whether [text] is raw language-mismatched or internal-protocol CoT that must
+/// be suppressed from student-facing previews, live tickers, and expanded views
+/// in DSH-EDU mode for [localeName].
 @visibleForTesting
-bool isEduSuppressedReasoning(String text) {
+bool isEduSuppressedReasoning(String text, {String localeName = 'zh'}) {
   final trimmed = text.trim();
   if (trimmed.isEmpty) return false;
   if (_eduInternalCotMarker.hasMatch(trimmed)) return true;
-  final firstLine = _firstLine(trimmed).replaceAll('**', '').trim();
-  if (firstLine.isNotEmpty && reasoningNeedsTranslation(firstLine, 'zh')) return true;
-  return reasoningNeedsTranslation(trimmed, 'zh');
+  return _isEduLanguageMismatch(trimmed, localeName);
 }
 
 /// 收起时的一行预览(官方 ReasoningRow 的规则):全文第一行,去掉 `**`。
-/// When [edu] is true, raw English or internal-protocol CoT snippets are
-/// suppressed so students never see unlocalized internal chain-of-thought.
-String thinkingPreview(String text, {bool edu = false}) {
-  if (edu && isEduSuppressedReasoning(text)) return '';
+/// When [edu] is true, language-mismatched or internal-protocol CoT snippets
+/// are suppressed so students never see unlocalized internal chain-of-thought.
+String thinkingPreview(String text, {bool edu = false, String localeName = 'zh'}) {
+  if (edu && isEduSuppressedReasoning(text, localeName: localeName)) return '';
   return _firstLine(text).replaceAll('**', '').trim();
 }
 
@@ -125,9 +273,17 @@ String _firstLine(String text) {
 class _ThinkingPillState extends State<ThinkingPill> {
   bool _expanded = false;
 
-  /// Reasoning can grow while all inputs to the header stay the same.
+  /// Reasoning can grow while the header inputs stay the same.
   (bool, bool, String, Widget?, String)? _headerInputs;
   late Widget _header;
+
+  /// Memoized EDU suppression state so non-reasoning rebuilds and append-only
+  /// streaming stay O(1) / linear without rescanning the full buffer per frame.
+  bool? _suppressedEdu;
+  String? _suppressedLocale;
+  String? _suppressedSource;
+  bool _suppressed = false;
+  bool _suppressedByMarker = false;
 
   /// 收起动画期间还要画的那块内容:收起时它已经不该在树上了,但高度收回
   /// 去的过程里得先留着,不能啪地消失留下一块空白。
@@ -224,18 +380,76 @@ class _ThinkingPillState extends State<ThinkingPill> {
     );
   }
 
+  bool _evaluateSuppressed(bool edu, String localeName, String reasoning) {
+    if (!edu) {
+      _suppressedEdu = false;
+      _suppressedLocale = localeName;
+      _suppressedSource = reasoning;
+      _suppressed = false;
+      _suppressedByMarker = false;
+      return false;
+    }
+    if (_suppressedEdu == true && _suppressedLocale == localeName) {
+      if (identical(reasoning, _suppressedSource) || reasoning == _suppressedSource) {
+        return _suppressed;
+      }
+      final prev = _suppressedSource;
+      if (prev != null && reasoning.startsWith(prev)) {
+        if (_suppressedByMarker) {
+          _suppressedSource = reasoning;
+          return true;
+        }
+        final overlapStart = math.max(0, prev.length - 64);
+        if (_eduInternalCotMarker.hasMatch(reasoning.substring(overlapStart))) {
+          _suppressedSource = reasoning;
+          _suppressedByMarker = true;
+          _suppressed = true;
+          return true;
+        }
+        _suppressedSource = reasoning;
+        _suppressed = _isEduLanguageMismatch(reasoning, localeName);
+        return _suppressed;
+      }
+    }
+    _suppressedEdu = true;
+    _suppressedLocale = localeName;
+    _suppressedSource = reasoning;
+    final trimmed = reasoning.trim();
+    if (trimmed.isEmpty) {
+      _suppressedByMarker = false;
+      _suppressed = false;
+      return false;
+    }
+    if (_eduInternalCotMarker.hasMatch(trimmed)) {
+      _suppressedByMarker = true;
+      _suppressed = true;
+      return true;
+    }
+    _suppressedByMarker = false;
+    _suppressed = _isEduLanguageMismatch(trimmed, localeName);
+    return _suppressed;
+  }
+
   @override
   Widget build(BuildContext context) {
+    final explicitEdu = widget.edu;
+    if (explicitEdu != null) return _buildContent(context, explicitEdu);
+    if (_hasProviderScope(context)) {
+      return Consumer(builder: (context, ref, _) => _buildContent(context, ref.watch(eduEditionProvider)));
+    }
+    return _buildContent(context, false);
+  }
+
+  Widget _buildContent(BuildContext context, bool edu) {
     final active = widget.active;
-    final edu = _isEduMode(context, widget.edu);
-    final localeName = context.l10n.localeName;
-    if (edu && isEduSuppressedReasoning(widget.reasoning)) {
+    final l10n = context.l10n;
+    final localeName = l10n.localeName;
+    if (_evaluateSuppressed(edu, localeName, widget.reasoning)) {
       // ExpandReveal retains its body during collapse. Drop it immediately when a stream becomes restricted.
       _expanded = false;
       _body = null;
       _headerInputs = null;
-      final zh = localeName.startsWith('zh');
-      final status = active ? (zh ? '正在整理思路' : 'Organizing thoughts…') : (zh ? '思路已整理' : 'Thoughts ready');
+      final status = active ? l10n.chatEduThinkingActive : l10n.chatEduThinkingReady;
       return _buildHeader(context, status, expandable: false);
     }
     final open = _expanded || active;
@@ -659,15 +873,6 @@ bool _hasProviderScope(BuildContext context) {
   try {
     ProviderScope.containerOf(context, listen: false);
     return true;
-  } on StateError {
-    return false;
-  }
-}
-
-bool _isEduMode(BuildContext context, bool? explicit) {
-  if (explicit != null) return explicit;
-  try {
-    return ProviderScope.containerOf(context, listen: false).read(eduEditionProvider);
   } on StateError {
     return false;
   }

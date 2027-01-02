@@ -13796,6 +13796,18 @@ abstract class L10n {
   /// **'网页「{title}」运行出错：\n{errors}\n请修复后重新给出完整的 HTML。'**
   String chatHtmlFixMessage(String title, String errors);
 
+  /// No description provided for @chatEduThinkingActive.
+  ///
+  /// In zh, this message translates to:
+  /// **'正在整理思路'**
+  String get chatEduThinkingActive;
+
+  /// No description provided for @chatEduThinkingReady.
+  ///
+  /// In zh, this message translates to:
+  /// **'思路已整理'**
+  String get chatEduThinkingReady;
+
   /// No description provided for @commonCancel.
   ///
   /// In zh, this message translates to:
@@ -53717,6 +53729,60 @@ abstract class L10n {
   /// In zh, this message translates to:
   /// **'读不到剪贴板，请重试或手动输入'**
   String get statePasteFailed;
+
+  /// No description provided for @stateEngineAuthExpired.
+  ///
+  /// In zh, this message translates to:
+  /// **'登录状态已失效，请重新登录'**
+  String get stateEngineAuthExpired;
+
+  /// No description provided for @stateEngineConnectionReplaced.
+  ///
+  /// In zh, this message translates to:
+  /// **'连接已在其他设备接管，请重新连接'**
+  String get stateEngineConnectionReplaced;
+
+  /// No description provided for @stateEngineVersionIncompatible.
+  ///
+  /// In zh, this message translates to:
+  /// **'主机引擎或远程插件版本不兼容，请更新主机或应用后再试'**
+  String get stateEngineVersionIncompatible;
+
+  /// No description provided for @stateEnginePeerIdentityMismatch.
+  ///
+  /// In zh, this message translates to:
+  /// **'目标设备身份已变化，请重新确认后再连接'**
+  String get stateEnginePeerIdentityMismatch;
+
+  /// No description provided for @stateChatBadRequest.
+  ///
+  /// In zh, this message translates to:
+  /// **'请求内容格式有误，请调整后重试'**
+  String get stateChatBadRequest;
+
+  /// No description provided for @stateChatInternalError.
+  ///
+  /// In zh, this message translates to:
+  /// **'服务内部暂时出错，请稍后重试'**
+  String get stateChatInternalError;
+
+  /// No description provided for @stateChatUnrecognizedResponse.
+  ///
+  /// In zh, this message translates to:
+  /// **'收到无法识别的响应，请重试或更新应用'**
+  String get stateChatUnrecognizedResponse;
+
+  /// No description provided for @eduCommandNewLabel.
+  ///
+  /// In zh, this message translates to:
+  /// **'新课题'**
+  String get eduCommandNewLabel;
+
+  /// No description provided for @eduCommandNewDescription.
+  ///
+  /// In zh, this message translates to:
+  /// **'开启一段新的学习课题'**
+  String get eduCommandNewDescription;
 
   /// No description provided for @systemActionsTitle.
   ///
