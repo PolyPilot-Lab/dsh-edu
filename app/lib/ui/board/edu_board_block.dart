@@ -795,8 +795,6 @@ String? cleanEduBoardFormulaPreview(String? formula) {
     r'\:': ' ',
     r'\!': '',
     r'\ ': ' ',
-    r'\{': '{',
-    r'\}': '}',
     r'\longleftarrow': '←',
     r'\longrightarrow': '→',
     r'\longleftrightarrow': '↔',
@@ -883,7 +881,8 @@ String? cleanEduBoardFormulaPreview(String? formula) {
 
   // Format extensible labeled arrows such as \xrightarrow{h \to 0} or
   // \xleftarrow[inv]{f^{-1}} (supporting nested braces) into compact arrows.
-  out = _replaceLabeledArrows(out);
+  // Keep escaped braces distinct from argument delimiters until after parsing.
+  out = _replaceLabeledArrows(out).replaceAll(r'\{', '{').replaceAll(r'\}', '}');
 
   // Convert nested-free \frac{a}{b} expressions into readable a/b form after
   // replacing symbols so single-glyph denominators like \pi become 2/π.
@@ -937,7 +936,13 @@ int _findBalancedGroup(String s, int openIndex, String openChar, String closeCha
   var depth = 0;
   for (var i = openIndex; i < s.length; i++) {
     final ch = s[i];
-    if (ch == openChar) {
+    if (ch == r'\') {
+      i++;
+    } else if (openChar == '[' && ch == '{') {
+      // Interval brackets inside a TeX group don't delimit the optional label.
+      i = _findBalancedGroup(s, i, '{', '}');
+      if (i < 0) return -1;
+    } else if (ch == openChar) {
       depth++;
     } else if (ch == closeChar) {
       depth--;
@@ -949,6 +954,13 @@ int _findBalancedGroup(String s, int openIndex, String openChar, String closeCha
 
 String _replaceLabeledArrows(String input) {
   final prefixRe = RegExp(r'\\x(right|left|Right|Left|leftright|Leftright)arrow');
+  int skipSpaces(int offset) {
+    while (offset < input.length && input[offset].trim().isEmpty) {
+      offset++;
+    }
+    return offset;
+  }
+
   final buf = StringBuffer();
   var index = 0;
   while (index < input.length) {
@@ -959,13 +971,13 @@ String _replaceLabeledArrows(String input) {
     }
     final start = index + m.start;
     buf.write(input.substring(index, start));
-    var cursor = index + m.end;
+    var cursor = skipSpaces(index + m.end);
     String? below;
     if (cursor < input.length && input[cursor] == '[') {
       final closeBracket = _findBalancedGroup(input, cursor, '[', ']');
       if (closeBracket != -1) {
         below = input.substring(cursor + 1, closeBracket).trim();
-        cursor = closeBracket + 1;
+        cursor = skipSpaces(closeBracket + 1);
       }
     }
     if (cursor < input.length && input[cursor] == '{') {

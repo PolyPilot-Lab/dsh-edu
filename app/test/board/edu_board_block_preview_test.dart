@@ -53,6 +53,16 @@ void main() {
       );
     });
 
+    test('accepts spaces around arrow arguments and preserves grouped interval labels', () {
+      expect(cleanEduBoardFormulaPreview(r'A \xrightarrow {n \to \infty} B'), 'A →(n → ∞) B');
+      expect(cleanEduBoardFormulaPreview('A \\xleftarrow \n [inv]  {f^{-1}} B'), 'A ←(f^{-1}, inv) B');
+      expect(cleanEduBoardFormulaPreview(r'A \xrightarrow[{[0,1)}]{f} B'), 'A →(f, {[0,1)}) B');
+      expect(cleanEduBoardFormulaPreview(r'A \xrightarrow{\}} B'), 'A →(}) B');
+      expect(cleanEduBoardFormulaPreview(r'A \xleftarrow{\{} B'), 'A ←({) B');
+      expect(cleanEduBoardFormulaPreview(r'A \xrightarrow [n] B'), r'A \xrightarrow [n] B');
+      expect(cleanEduBoardFormulaPreview(r'A \xrightarrowtail{f} B'), r'A \xrightarrowtail{f} B');
+    });
+
     test('groups fractions across compound operands, products and powers', () {
       expect(cleanEduBoardFormulaPreview(r'\frac{1}{(2)+(3)}'), '1/((2)+(3))');
       expect(cleanEduBoardFormulaPreview(r'\frac{3\pm1}{2}'), '(3±1)/2');
