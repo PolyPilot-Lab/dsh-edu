@@ -23,6 +23,7 @@ class GlowMotion {
   }
 
   static const _settleEpsilon = 0.002;
+  static const _hoverIdle = Duration(seconds: 1);
 
   final AnimationController clock;
   final PassiveMotionHandle _passive = PassiveMotionHandle();
@@ -32,6 +33,7 @@ class GlowMotion {
   Offset _pointer = Offset.zero;
   double _weight = 0;
   Duration _previous = Duration.zero;
+  Duration _lastHover = Duration.zero;
 
   /// Whether glow motion is enabled for ambient drift and/or pointer hover.
   bool get isEnabled => _enabled;
@@ -70,6 +72,7 @@ class GlowMotion {
   void _setHoverTarget(Offset target) {
     _target = target;
     if (_enabled) _startClock();
+    _lastHover = _previous;
   }
 
   void _clearHoverTarget() {
@@ -81,6 +84,8 @@ class GlowMotion {
     final deltaUs = math.max(0, (now - _previous).inMicroseconds);
     final step = 1 - math.exp(-deltaUs / 145000);
     _previous = now;
+    // A stationary mouse on a full-window backdrop may never send an exit.
+    if (!_ambientDrift && now - _lastHover >= _hoverIdle) _clearHoverTarget();
     final target = _target;
     if (target != null) {
       _pointer = _weight < 0.01 ? target : Offset.lerp(_pointer, target, step)!;

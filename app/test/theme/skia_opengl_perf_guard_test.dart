@@ -363,6 +363,21 @@ void main() {
       await tester.pump(const Duration(milliseconds: 600));
       expect(motion.follow(Offset.zero, size, 1).dx, closeTo(100, 3));
 
+      // A full-window backdrop may never receive a mouse exit.
+      for (var i = 0; i < 50; i++) {
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+      expect(motion.clock.isAnimating, isFalse);
+      expect(motion.proximity, 0);
+      expect(service.passiveTickerCount, 0);
+      expect(tester.binding.hasScheduledFrame, isFalse);
+
+      await mouse.moveBy(const Offset(20, 0));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 600));
+      expect(motion.follow(Offset.zero, size, 1).dx, closeTo(120, 3));
+      expect(service.passiveTickerCount, 1);
+
       // Moving outside decays weight to 0 and stops clock cleanly.
       await mouse.moveTo(Offset.zero);
       for (var i = 0; i < 40; i++) {
