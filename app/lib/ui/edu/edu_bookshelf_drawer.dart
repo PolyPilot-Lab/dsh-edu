@@ -549,7 +549,11 @@ class _EduBookshelfDrawerBodyState extends State<EduBookshelfDrawerBody> {
   void initState() {
     super.initState();
     _tab = widget.selectedTab ?? widget.initialTab;
-    if (widget.initialExpandedSubjectIds != null) {
+    final focused = widget.focusedSubjectId;
+    if (focused != null && widget.subjects.any((subject) => subject.id == focused)) {
+      _expandedIds = {focused};
+      _userTouchedExpansion = true;
+    } else if (widget.initialExpandedSubjectIds != null) {
       _expandedIds = {...widget.initialExpandedSubjectIds!};
     } else if (widget.subjects.isNotEmpty) {
       _expandedIds = {widget.subjects.first.id};

@@ -22,7 +22,6 @@ import '../../board/edu_board_stream.dart';
 import '../../edu/edu_bookshelf_model.dart';
 import '../../edu/edu_bookshelf_store.dart';
 import '../../edu/edu_mastery_tier.dart';
-import '../../edu/edu_micro_retest_queue.dart';
 import '../../edu/edu_onboarding_profile.dart';
 import '../../edu/edu_source_redaction.dart';
 import '../../edu/edu_source_search.dart';
@@ -39,7 +38,7 @@ import '../edu/edu_image_crop_sheet.dart';
 import '../edu/edu_mastery_tier_selector.dart';
 import '../edu/edu_material_intake_sheet.dart';
 import '../edu/edu_media_source_picker.dart';
-import '../edu/edu_micro_retest_sheet.dart';
+import '../edu/edu_native_retest.dart';
 import '../edu/edu_source_search_sheet.dart';
 import '../edu/edu_source_viewer_sheet.dart';
 import '../edu/edu_sprint_bar.dart';
@@ -1867,60 +1866,6 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     );
   }
 
-  Future<void> _recordMicroRetestSummary(EduMicroRetestSummary summary) async {
-    final writer = ref.read(studyLedgerWriterProvider);
-    final sessionId = ref.read(currentSessionProvider);
-    for (final attempt in summary.attempts) {
-      if (attempt.outcome == EduRetestOutcome.independentPass) {
-        final retest = await writer.recordRetest(
-          key: attempt.itemId,
-          passed: true,
-          sessionId: sessionId,
-          note: '闭卷复测独立过关',
-        );
-        if (!retest.ok) {
-          await writer.recordIndependentPass(
-            key: attempt.itemId,
-            sessionId: sessionId,
-            note: '闭卷复测独立过关',
-          );
-        }
-      } else if (attempt.outcome == EduRetestOutcome.revealedMiss ||
-          attempt.outcome == EduRetestOutcome.incorrectAttempt ||
-          attempt.outcome == EduRetestOutcome.selfReviewMiss) {
-        await writer.recordAssist(
-          key: attempt.itemId,
-          sessionId: sessionId,
-          mistake: attempt.mistakeCategory?.label,
-          note: '闭卷复测需继续巩固',
-        );
-      }
-    }
-  }
-
-  Future<void> _openMicroRetestForItems(
-    List<StudyLedgerItem> items, {
-    String? focusSubject,
-  }) async {
-    if (!mounted) return;
-    final bookshelf = ref.read(eduBookshelfProvider);
-    final retestItems = buildMicroRetestItemsForLedger(
-      ledgerItems: items,
-      bookshelf: bookshelf,
-      subjectFilter: focusSubject,
-    );
-    if (retestItems.isEmpty) {
-      await _startQuickSprint();
-      return;
-    }
-    await showEduMicroRetestSheet(
-      context,
-      items: retestItems,
-      focusSubject: focusSubject,
-      onCompleted: (summary) => unawaited(_recordMicroRetestSummary(summary)),
-    );
-  }
-
   Future<void> _resumeDeskItem(StudyLedgerItem item) async {
     final id = item.sessionId;
     final listed = id.isNotEmpty && (ref.read(sessionsProvider).value?.any((s) => s.sessionId == id) ?? false);
@@ -1934,7 +1879,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       await _openMaterialSourceViewer(matched.book, matched.material);
       return;
     }
-    await _openMicroRetestForItems([item], focusSubject: item.subject);
+    await showNativeLedgerRetest(context, ref, [item]);
   }
 
   void _openDeskSubject(String subjectId) {
@@ -1956,7 +1901,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     final ledger = ref.read(studyLedgerProvider).value ?? StudyLedger.empty;
     final due = ledger.dueRetestItems().toList();
     final target = due.isNotEmpty ? due : ledger.pendingItems.toList();
-    await _openMicroRetestForItems(target);
+    await showNativeLedgerRetest(context, ref, target);
   }
 
   bool Function() _captureSprintDraft() {
@@ -4812,7 +4757,7 @@ List<EduDeskSubjectChip> _buildDeskSubjects(
     if (norm.isEmpty || archivedNorms.contains(norm) || !seenSubjects.add(norm)) continue;
     chips.add(
       EduDeskSubjectChip(
-        id: 'ledger:${subj.name}',
+        id: 'ledger-${subj.name}',
         name: subj.name,
         pendingCount: subj.pendingCount,
         dueRetestCount: subj.items.where((i) => i.isDueForRetest(now)).length,

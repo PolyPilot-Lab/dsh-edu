@@ -17,7 +17,6 @@ import '../../board/edu_board_model.dart';
 import '../../edu/edu_bookshelf_batch_import.dart';
 import '../../edu/edu_bookshelf_model.dart';
 import '../../edu/edu_bookshelf_store.dart';
-import '../../edu/edu_micro_retest_queue.dart';
 import '../../edu/edu_source_redaction.dart';
 import '../../edu/edu_source_search.dart';
 import '../../edu/edu_workspace_bridge.dart';
@@ -67,7 +66,7 @@ import '../edu/edu_bookshelf_material_actions.dart';
 import '../edu/edu_bookshelf_views.dart';
 import '../edu/edu_material_intake_sheet.dart';
 import '../edu/edu_media_source_picker.dart';
-import '../edu/edu_micro_retest_sheet.dart';
+import '../edu/edu_native_retest.dart';
 import '../edu/edu_source_viewer_sheet.dart';
 import '../engine/file_sharing_actions.dart';
 import '../engine/root_maintenance_banner.dart';
@@ -2124,62 +2123,15 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
     ],
   );
 
-  Future<void> _recordRetestSummary(EduMicroRetestSummary summary) async {
-    final writer = ref.read(studyLedgerWriterProvider);
-    final sessionId = ref.read(currentSessionProvider);
-    for (final attempt in summary.attempts) {
-      if (attempt.outcome == EduRetestOutcome.independentPass) {
-        final retest = await writer.recordRetest(
-          key: attempt.itemId,
-          passed: true,
-          sessionId: sessionId,
-          note: '闭卷复测独立过关',
-        );
-        if (!retest.ok) {
-          await writer.recordIndependentPass(
-            key: attempt.itemId,
-            sessionId: sessionId,
-            note: '闭卷复测独立过关',
-          );
-        }
-      } else if (attempt.outcome == EduRetestOutcome.revealedMiss ||
-          attempt.outcome == EduRetestOutcome.incorrectAttempt ||
-          attempt.outcome == EduRetestOutcome.selfReviewMiss) {
-        await writer.recordAssist(
-          key: attempt.itemId,
-          sessionId: sessionId,
-          mistake: attempt.mistakeCategory?.label,
-          note: '闭卷复测需继续巩固',
-        );
-      }
-    }
-  }
-
   Future<void> _startRetest(EduDrawerSubjectGroup subject, DateTime effectiveNow) async {
     final dueItems = [
       for (final item in subject.ledgerItems)
         if (item.isDueForRetest(effectiveNow)) item,
     ];
-    final target = dueItems.isNotEmpty ? dueItems : subject.ledgerItems;
-    final bookshelf = ref.read(eduBookshelfProvider);
-    final retestItems = buildMicroRetestItemsForLedger(
-      ledgerItems: target,
-      bookshelf: bookshelf,
-      subjectFilter: subject.name,
-      now: effectiveNow,
-    );
-    if (retestItems.isEmpty || !mounted) return;
-    widget.onClose();
-    await showEduMicroRetestSheet(
-      context,
-      items: retestItems,
-      focusSubject: subject.name,
-      now: effectiveNow,
-      onCompleted: (summary) => unawaited(_recordRetestSummary(summary)),
-    );
+    await showNativeLedgerRetest(context, ref, dueItems, now: widget.now);
   }
 
-  Future<void> _openLedgerItemNative(StudyLedgerItem item, DateTime effectiveNow) async {
+  Future<void> _openLedgerItemNative(StudyLedgerItem item) async {
     final id = item.sessionId;
     final listed = id.isNotEmpty && (ref.read(sessionsProvider).value?.any((s) => s.sessionId == id) ?? false);
     if (listed) {
@@ -2201,20 +2153,7 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
       );
       return;
     }
-    final retestItems = buildMicroRetestItemsForLedger(
-      ledgerItems: [item],
-      bookshelf: bookshelf,
-      now: effectiveNow,
-    );
-    if (retestItems.isEmpty || !mounted) return;
-    widget.onClose();
-    await showEduMicroRetestSheet(
-      context,
-      items: retestItems,
-      focusSubject: item.subject,
-      now: effectiveNow,
-      onCompleted: (summary) => unawaited(_recordRetestSummary(summary)),
-    );
+    await showNativeLedgerRetest(context, ref, [item], now: widget.now);
   }
 
   @override
@@ -2314,7 +2253,7 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
       onDeleteMaterial: _deleteMaterial,
       onDeleteMaterials: _deleteMaterials,
       onOpenBoard: (b) => unawaited(_openArchivedBoard(b)),
-      onOpenLedgerItem: (item) => unawaited(_openLedgerItemNative(item, effectiveNow)),
+      onOpenLedgerItem: (item) => unawaited(_openLedgerItemNative(item)),
       onStartRetest: (subject) => unawaited(_startRetest(subject, effectiveNow)),
     );
   }

@@ -1,9 +1,12 @@
 import 'package:dsh_app/edu/edu_bookshelf_model.dart';
 import 'package:dsh_app/edu/edu_mastery_tier.dart';
+import 'package:dsh_app/edu/edu_pending_retest.dart';
 import 'package:dsh_app/edu/edu_source_search.dart';
 import 'package:dsh_app/l10n/l10n.dart';
 import 'package:dsh_app/state/app_notes.dart';
 import 'package:dsh_app/state/study_ledger_state.dart';
+import 'package:dsh_app/ui/chat/chat_screen.dart';
+import 'package:dsh_app/ui/edu/edu_bookshelf_drawer.dart';
 import 'package:dsh_app/ui/edu/edu_source_search_sheet.dart';
 import 'package:dsh_app/ui/edu/edu_study_desk.dart';
 import 'package:dsh_app/ui/theme/theme.dart';
@@ -72,6 +75,17 @@ Widget _wrap(Widget child) => MaterialApp(
 
 void main() {
   group('Offline source search & answer redaction', () {
+    test('a numbered answer key can start on the heading line and continue across pages', () {
+      final book = _sampleBookshelf().books.first;
+      final material = book.materials.first.copyWith(pages: const [
+        EduSourcePageRecord(pageNumber: 1, text: '参考答案：1. A'),
+        EduSourcePageRecord(pageNumber: 2, text: '2. HiddenContinuationToken'),
+      ]);
+      final shelf = EduBookshelfState(books: [book.copyWith(materials: [material])]);
+      expect(searchEduBookshelfSources(shelf, query: 'HiddenContinuationToken'), isEmpty);
+      expect(searchEduBookshelfSources(shelf).single.excerpt, isNot(contains('HiddenContinuationToken')));
+    });
+
     test('answer sections stay masked on continuation pages, including metadata hits', () {
       final book = _sampleBookshelf().books.first;
       final material = book.materials.first.copyWith(pages: const [
@@ -114,7 +128,7 @@ void main() {
       expect(searchEduBookshelfSources(shelf, query: '扩散模型', subjectId: 'math'), isEmpty);
     });
 
-    test('findMatchingMaterialForLedgerItem & buildMicroRetestItemsForLedger resolve native items cleanly', () {
+    test('resume can locate the original without reusing an assisted question as a closed-book card', () {
       final shelf = _sampleBookshelf();
       final item = StudyLedgerItem(
         key: '人工智能/第4章-生成式人工智能.pdf·第1题',
@@ -132,11 +146,8 @@ void main() {
       expect(matched!.book.id, 'ai');
       expect(matched.material.id, 'mat-2');
 
-      final retestItems = buildMicroRetestItemsForLedger(ledgerItems: [item], bookshelf: shelf);
-      expect(retestItems, hasLength(1));
-      expect(retestItems.single.id, item.key);
-      expect(retestItems.single.subject, '人工智能');
-      expect(retestItems.single.prompt, isNot(contains('SecretAnswerToken998')));
+      final cards = eduPendingRetestCards(ledger: StudyLedger(items: [item]), targets: [item], bookshelf: shelf);
+      expect(cards, isEmpty);
     });
 
     test('composeEduOutgoingMessage keeps stepHintOnly in model-only <dsh-note>', () {
@@ -147,6 +158,21 @@ void main() {
   });
 
   group('EduSourceSearchSheet & EduStudyDesk native zero-prompt wiring', () {
+    testWidgets('a ledger-only subject expands on the first drawer build', (tester) async {
+      final item = StudyLedgerItem.fromJson({'key': '数学/练习题'})!;
+      final chips = buildEduDeskSubjectsForTest(EduBookshelfState.empty, StudyLedger(items: [item]), DateTime(2027));
+      expect(chips.single.id, 'ledger-数学');
+      await tester.pumpWidget(_wrap(EduBookshelfDrawerBody(
+        subjects: [EduDrawerSubjectGroup(id: 'ledger-数学', name: '数学', ledgerItems: [item])],
+        chatsFallback: const SizedBox.shrink(),
+        initialExpandedSubjectIds: const {},
+        focusedSubjectId: chips.single.id,
+        focusedSubjectSeq: 1,
+      )));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('edu-ledger-item-数学/练习题')), findsOneWidget);
+    });
+
     testWidgets('opening a result removes the search route before showing the viewer', (tester) async {
       await tester.pumpWidget(_wrap(const Text('desk')));
       final context = tester.element(find.text('desk'));
