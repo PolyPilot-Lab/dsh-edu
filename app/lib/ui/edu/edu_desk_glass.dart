@@ -4,6 +4,7 @@ import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 
 import '../../state/edu_desk_theme.dart';
+import '../theme/glow_motion.dart';
 import '../theme/theme.dart';
 import 'edu_studio_tokens.dart';
 
@@ -53,10 +54,7 @@ class EduDeskGlass extends StatefulWidget {
 }
 
 class _EduDeskGlassState extends State<EduDeskGlass> with SingleTickerProviderStateMixin {
-  late final AnimationController _phase = AnimationController(
-    vsync: this,
-    duration: Duration(seconds: widget.board ? 15 : 19),
-  );
+  late final _motion = GlowMotion(vsync: this, seconds: widget.board ? 9 : 11);
 
   @override
   void didChangeDependencies() {
@@ -67,16 +65,12 @@ class _EduDeskGlassState extends State<EduDeskGlass> with SingleTickerProviderSt
         !MediaQuery.disableAnimationsOf(context) &&
         TickerMode.valuesOf(context).enabled &&
         !EduDeskGlass.classic(Theme.of(context));
-    if (animate && !_phase.isAnimating) {
-      _phase.repeat();
-    } else if (!animate && _phase.isAnimating) {
-      _phase.stop();
-    }
+    _motion.setActive(animate);
   }
 
   @override
   void dispose() {
-    _phase.dispose();
+    _motion.dispose();
     super.dispose();
   }
 
@@ -103,13 +97,13 @@ class _EduDeskGlassState extends State<EduDeskGlass> with SingleTickerProviderSt
         child: CustomPaint(
           painter: _DeskGlassPainter(
             board: widget.board,
-            phase: _phase,
+            motion: _motion,
             soft: theme.extension<EduStudioPalette>()?.variant != EduDeskTheme.neon,
             density: MediaQuery.devicePixelRatioOf(context),
             base: theme.colorScheme.surfaceContainer.withValues(alpha: blur ? 0.62 : 1),
             accent: theme.colorScheme.primary,
           ),
-          child: RepaintBoundary(child: widget.child),
+          child: GlowMotion.track(_motion.clock.isAnimating ? _motion : null, RepaintBoundary(child: widget.child)),
         ),
       ),
     );
@@ -122,11 +116,11 @@ class _DeskGlassPainter extends CustomPainter {
     required this.density,
     required this.base,
     required this.accent,
-    required this.phase,
+    required this.motion,
     required this.soft,
-  }) : super(repaint: phase);
+  }) : super(repaint: motion.clock);
 
-  final Animation<double> phase;
+  final GlowMotion motion;
   final bool soft;
 
   final bool board;
@@ -136,10 +130,18 @@ class _DeskGlassPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
+    if (size.isEmpty) return;
     final rect = Offset.zero & size;
-    final angle = phase.value * math.pi * 2;
-    final x = (board ? 0.59 : 0.42) + (board ? 0.32 : 0.46) * math.cos(angle);
-    final y = (board ? 1.1 : -1.12) + 0.12 * math.sin(angle);
+    final angle = motion.clock.value * math.pi * 2;
+    final path = Offset(
+      size.width * (board ? 0.71 + 0.24 * math.cos(angle) : 0.5 + 0.40 * math.cos(angle)),
+      size.height * ((board ? 1.01 : 0.0) + 0.045 * math.sin(angle)),
+    );
+    // Pull horizontally towards the pointer but keep the bright core near
+    // the outer edge, away from the headings and button labels.
+    final target = motion.follow(path, size, 0.78);
+    final center = Offset(target.dx, ui.lerpDouble(path.dy, target.dy, board ? 0.44 : 0.29)!);
+    final focal = Alignment(2 * center.dx / size.width - 1, 2 * center.dy / size.height - 1);
     final paint = Paint();
     void layer(Gradient gradient) => canvas.drawRect(rect, paint..shader = gradient.createShader(rect));
     layer(
@@ -158,7 +160,7 @@ class _DeskGlassPainter extends CustomPainter {
     );
     layer(
       RadialGradient(
-        center: Alignment(x, y),
+        center: focal,
         radius: board ? 1.35 : 0.97,
         colors: soft
             ? const [Color(0xBD458D9B), Color(0x7A386B82), Color(0x39375978), Color(0x00192D43)]
@@ -168,12 +170,21 @@ class _DeskGlassPainter extends CustomPainter {
     );
     layer(
       RadialGradient(
-        center: Alignment(x, y),
+        center: focal,
         radius: board ? 0.52 : 0.48,
         colors: [
           accent.withValues(alpha: soft ? 0.52 : 1),
           accent.withValues(alpha: 0),
         ],
+      ),
+    );
+    final clear = base.withValues(alpha: 0);
+    layer(
+      LinearGradient(
+        begin: Alignment.topCenter,
+        end: Alignment.bottomCenter,
+        colors: [clear, base.withValues(alpha: 0.44), clear],
+        stops: const [0.1, 0.38, 0.78],
       ),
     );
     paintSurfaceGrain(canvas, rect, density, const Color(0x10DAF9FF));

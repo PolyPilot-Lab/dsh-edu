@@ -3,14 +3,18 @@ import 'dart:io';
 import 'package:dsh_app/desktop/local_computer.dart';
 import 'package:dsh_app/desktop/native/files_channel.dart';
 import 'package:dsh_app/desktop/platform.dart';
+import 'package:dsh_app/desktop/ui/desktop_bits.dart' show DesktopHover;
 import 'package:dsh_app/desktop/ui/window_controls.dart';
 import 'package:dsh_app/desktop/window.dart';
+import 'package:dsh_app/state/edu_desk_theme.dart';
+import 'package:dsh_app/ui/edu/edu_studio_tokens.dart';
 import 'package:dsh_app/ui/shell/page_frame.dart';
 import 'package:dsh_app/ui/chat/model_sheet.dart' show ModelChip;
 import 'package:dsh_app/ui/shell/session_search_page.dart' show SessionSearchPage;
 import 'package:flutter/foundation.dart' show debugDefaultTargetPlatformOverride;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart' show ProviderScope;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:window_manager/window_manager.dart';
@@ -52,6 +56,17 @@ void main() {
     }
 
     final initialWidth = checkRow();
+    final container = ProviderScope.containerOf(tester.element(search), listen: false);
+    for (final paper in EduPaper.values) {
+      await container.read(eduPaperProvider.notifier).select(paper);
+      await settleFrames();
+      final palette = EduStudioPalette.forPaper(paper);
+      final bar = tester.widget<DesktopHover>(search);
+      expect(bar.rest, palette.searchStyle.fill);
+      expect(bar.border?.color, palette.searchStyle.hairline);
+      expect(checkRow(), initialWidth);
+    }
+
     await tester.tap(find.byTooltip('收起侧栏').first);
     await settleFrames();
     expect(checkRow(), greaterThan(initialWidth));

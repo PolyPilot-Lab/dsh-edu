@@ -1,12 +1,48 @@
 import 'package:dsh_app/state/edu_desk_theme.dart';
 import 'package:dsh_app/ui/edu/edu_studio_tokens.dart';
+import 'package:dsh_app/ui/theme/glow_motion.dart';
 import 'package:dsh_app/ui/theme/theme.dart';
+import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
+  testWidgets('glow drifts, follows the pointer through a button and releases on exit', (tester) async {
+    final motion = GlowMotion(vsync: tester, seconds: 9);
+    addTearDown(motion.dispose);
+    motion.setActive(true);
+    const size = Size(200, 100);
+    var taps = 0;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Center(
+          child: SizedBox.fromSize(
+            size: size,
+            child: GlowMotion.track(motion, FilledButton(onPressed: () => taps++, child: const Text('open'))),
+          ),
+        ),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(motion.clock.value, greaterThan(0));
+    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await mouse.addPointer(location: Offset.zero);
+    addTearDown(mouse.removePointer);
+    final button = find.byType(FilledButton);
+    await mouse.moveTo(tester.getCenter(button));
+    await tester.pump(const Duration(milliseconds: 600));
+    expect(motion.follow(Offset.zero, size, 1).dx, closeTo(100, 2));
+    await tester.tap(button);
+    expect(taps, 1);
+    await mouse.moveTo(Offset.zero);
+    await tester.pump(const Duration(milliseconds: 800));
+    expect(motion.follow(Offset.zero, size, 1).distance, lessThan(1));
+    motion.setActive(false);
+    expect(motion.clock.isAnimating, isFalse);
+  });
+
   test('desk search follows all palettes with readable labels and icons', () {
     final palettes = [
       for (final paper in EduPaper.values) EduStudioPalette.forPaper(paper),

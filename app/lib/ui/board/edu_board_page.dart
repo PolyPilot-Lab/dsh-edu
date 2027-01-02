@@ -3375,10 +3375,12 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
       );
     }
     final appTheme = Theme.of(context);
-    final boardTheme = appTheme.extension<EduStudioPalette>() != null &&
-        _surface.isDarkBoard == (appTheme.brightness == Brightness.dark)
-        ? appTheme
-        : _surface.isDarkBoard ? _boardDarkTheme : _boardLightTheme;
+    // Keep the board's typography consistent while the controls animate
+    // between chalk and paper. Only inherit matching desk colors.
+    final base = _surface.isDarkBoard ? _boardDarkTheme : _boardLightTheme;
+    final boardTheme = appTheme.extension<EduStudioPalette>() != null && base.brightness == appTheme.brightness
+        ? base.copyWith(colorScheme: appTheme.colorScheme, extensions: appTheme.extensions.values)
+        : base;
     final overlayStyle = (_surface.isDarkBoard ? SystemUiOverlayStyle.light : SystemUiOverlayStyle.dark).copyWith(
       statusBarColor: Colors.transparent,
       systemNavigationBarColor: Colors.transparent,

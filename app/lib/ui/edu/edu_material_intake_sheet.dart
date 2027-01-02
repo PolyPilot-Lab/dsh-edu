@@ -716,7 +716,7 @@ class _EduMaterialIntakeSheetState extends State<EduMaterialIntakeSheet> {
       if (!mounted) return;
       setState(() {
         _picking = false;
-        _pickerNotice = '未能按页截取 PDF，请截单题图后切换到「拍照/选图」导入。';
+        _pickerNotice = '未能按页截取 PDF，请截单题图后切换到「图片」导入。';
       });
     }
   }
@@ -1937,7 +1937,7 @@ class _EduMaterialIntakeSheetState extends State<EduMaterialIntakeSheet> {
         ? '共 ${preview.pageCount} 页（已提取 ${preview.resolvedExtractedTextPageCount} 页文字）'
         : '共 ${preview.pageCount} 页';
     final summaryText = preview.questionCount > 0
-        ? '$pageSummary · 识别 ${preview.questionCount} 题'
+        ? '$pageSummary，识别 ${preview.questionCount} 题'
         : pageSummary;
     final rawWarning = preview.warning?.trim();
     final effectiveWarning = (rawWarning != null && rawWarning.isNotEmpty)

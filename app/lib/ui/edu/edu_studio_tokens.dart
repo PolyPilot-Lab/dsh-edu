@@ -640,6 +640,7 @@ ThemeData applyEduStudioTheme(
 
   final existingStyle = base.extension<DshThemeStyle>() ?? const DshThemeStyle();
   final studioStyle = existingStyle.copyWith(
+    animateGlow: isDark,
     backdropGrain: isDark && !classic ? const Color(0x07C4E9FF) : null,
     link: isDark ? palette.accent : palette.mastery,
     heading: palette.ink,
