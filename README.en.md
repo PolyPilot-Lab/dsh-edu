@@ -67,11 +67,11 @@ The preview below automatically adapts to GitHub's light and dark themes:
       <picture>
         <source media="(prefers-color-scheme: dark)" srcset="docs/assets/edu-source-reveal-dark.png">
         <source media="(prefers-color-scheme: light)" srcset="docs/assets/edu-source-reveal-light.png">
-        <img src="docs/assets/edu-source-reveal-light.png" alt="DSH-EDU verbatim source viewer sheet for university calculus with per-question masked answers, viewed status logging, and a draft request for a whiteboard explanation" width="100%">
+        <img src="docs/assets/edu-source-reveal-light.png" alt="DSH-EDU source page viewer for university calculus with per-question masked answers, viewed badges, and a one-tap whiteboard draft" width="100%">
       </picture>
       <br>
-      <b>Verbatim Source &amp; Masked Answers</b><br>
-      <sub>Highlights original slide pages, keeps each answer masked until revealed (logged as viewed), and prepares a whiteboard request for you to review and send</sub>
+      <b>Original Pages &amp; Masked Answers</b><br>
+      <sub>Highlights original slide pages, keeps each answer masked until opened (marked viewed), and prepares a whiteboard request for you to review and send</sub>
     </td>
   </tr>
 </table>
@@ -96,13 +96,13 @@ The preview below automatically adapts to GitHub's light and dark themes:
 - **Universal Interactive Labs & Predict-Observe-Explain Micro-Gates** ([edu_board_labs.dart](app/lib/ui/board/edu_board_labs.dart), [app/lib/ui/board/labs/](app/lib/ui/board/labs/), [edu_math_expr.dart](app/lib/board/edu_math_expr.dart)):
   - Alongside classic tangent slope, midpoint Riemann integral, and 2D vector/linear-transform labs, ships 6 universal interactive labs: arbitrary-expression calculus & up to 6th-order Taylor expansion (`expr_calculus`), Fourier synthesis / Nyquist sampling & aliasing / sliding convolution (`signal_wave`), Bayes conditional-probability area & Normal/Binomial/Poisson distributions (`probability_area`), step-by-step Gaussian elimination to RREF (`matrix_steps`), causal/comparison/timeline concept maps (`concept_map`), and active-recall cloze cards (`cloze_recall`);
   - Any step or lab can attach a 5-second `EduPredictGateCard` intuition check before reveal, plus embedded `dsh-ui` v2 interactive plots.
-- **Offline Material Intake, Verbatim Source Provenance & Exam Sprint Time-Box** ([app/lib/edu/](app/lib/edu/), [edu_material_intake_sheet.dart](app/lib/ui/edu/edu_material_intake_sheet.dart), [edu_source_viewer_sheet.dart](app/lib/ui/edu/edu_source_viewer_sheet.dart), [edu_sprint_bar.dart](app/lib/ui/edu/edu_sprint_bar.dart)):
-  - Pure-Dart offline extraction for `TXT / MD / CSV / DOCX / PPTX / XLSX / PDF` ([edu_material_parser.dart](app/lib/edu/edu_material_parser.dart) with zip-bomb, path-traversal, XXE, and prompt-injection defenses), automatic exam question splitting with zero-leak answer masking ([edu_exam_splitter.dart](app/lib/edu/edu_exam_splitter.dart)), and atomic persistence to the offline subject bookshelf ([edu_workspace_bridge.dart](app/lib/edu/edu_workspace_bridge.dart));
-  - Clickable provenance chips open a warm-paper Source Viewer sheet highlighting verbatim excerpts, guarding masked reference answers (logging `viewed` upon reveal), and offering a one-tap "Send to Whiteboard" handoff;
-  - Optional 15/25-minute calm Exam Sprint time-box (`EduSprintController` + `EduSprintBar`) triaging assisted/wrong items first, with zero-dialog defer/skip and a zero-answer-leak Markdown review summary.
-- **Hard Anti-Self-Deception Closed-Book Loop & Zero-Key Edge TTS** ([study_ledger_state.dart](app/lib/state/study_ledger_state.dart), [edu_closed_book_gate.dart](app/lib/ui/board/edu_closed_book_gate.dart), [SKILL.md](app/assets/skills/dsh-edu/SKILL.md), [edge_tts.dart](app/lib/speech/edge_tts.dart)):
-  - **Three honest-mastery teaching guardrails**:
-    1. **Anti-self-deception**: Requesting a hint or viewing an answer/source logs `assisted` / `viewed` atomically via `StudyLedgerLocalWriter` or zero-dependency [ledger.mjs](app/assets/skills/dsh-edu/ledger.mjs) (sharing one `.lock` protocol). Assisted/viewed items are strictly blocked from upgrading directly to `independent_pass` until the student solves a fresh, structurally distinct variant unassisted in `EduClosedBookGatePanel`—verified locally via exact rational & algebraic equivalence (`EduMathVerifier` / `verify-math`, e.g. `2(x-1)+1 == 2x-1`, `12/32 == 3/8 == 0.375`)—which clears the original item and schedules optional spaced retests (`1d → 3d → 7d → 14d`). Essay self-checks are never promoted to objective mastery.
+- **Offline Material Intake, Source Viewer & Timed Exam Sprint** ([app/lib/edu/](app/lib/edu/), [edu_material_intake_sheet.dart](app/lib/ui/edu/edu_material_intake_sheet.dart), [edu_source_viewer_sheet.dart](app/lib/ui/edu/edu_source_viewer_sheet.dart), [edu_sprint_bar.dart](app/lib/ui/edu/edu_sprint_bar.dart)):
+  - Pure-Dart offline extraction for `TXT / MD / CSV / DOCX / PPTX / XLSX / PDF` ([edu_material_parser.dart](app/lib/edu/edu_material_parser.dart) with zip-bomb, path-traversal, XXE, and prompt-injection defenses), automatic exam question splitting with answer masking ([edu_exam_splitter.dart](app/lib/edu/edu_exam_splitter.dart)), and atomic persistence to the offline subject bookshelf ([edu_workspace_bridge.dart](app/lib/edu/edu_workspace_bridge.dart));
+  - Open a source chip to check the highlighted passage, reveal one answer at a time, or draft a whiteboard explanation request;
+  - Choose 30 minutes, 2 hours, 6 hours, 1 day, 2 days, or 1 week for exam review (`EduSprintController` + `EduSprintBar`). Missed questions and those answered with help come first. Defer a question in one tap and get a review summary without answers at the end.
+- **Closed-Book Retest Loop & Zero-Key Edge TTS** ([study_ledger_state.dart](app/lib/state/study_ledger_state.dart), [edu_closed_book_gate.dart](app/lib/ui/board/edu_closed_book_gate.dart), [SKILL.md](app/assets/skills/dsh-edu/SKILL.md), [edge_tts.dart](app/lib/speech/edge_tts.dart)):
+  - **Three study rules**:
+    1. **Mastery only when unassisted**: Requesting a hint or viewing an answer/source records `assisted` / `viewed` atomically via `StudyLedgerLocalWriter` or zero-dependency [ledger.mjs](app/assets/skills/dsh-edu/ledger.mjs) (sharing one `.lock` protocol). Assisted/viewed items cannot upgrade directly to `independent_pass` until you solve a fresh, structurally distinct variant unassisted in `EduClosedBookGatePanel`—verified locally via exact rational & algebraic equivalence (`EduMathVerifier` / `verify-math`, e.g. `2(x-1)+1 == 2x-1`, `12/32 == 3/8 == 0.375`)—which clears the original item and schedules optional spaced retests (`1d → 3d → 7d → 14d`). Essay self-checks are never promoted to objective mastery.
     2. **No fabrication**: Missing answer keys or scanned PDFs without text layers are marked `missing_source` without guessing; generic student-requested examples are explicitly labeled as non-course references.
     3. **Zero friction**: Students can inspect source pages and leave immediately, interrupt or switch subjects at any time, and keep drafts persisted in the composer (`DraftStore`).
   - **Default zero-key Edge TTS**: Pure-Dart Microsoft Edge Read Aloud neural speech synthesis (5 curated Chinese/English voices, `WordBoundary` timing, zero API key, zero extra native binary size) with automatic fallback to device system TTS on network/rate-limit errors.
@@ -120,7 +120,7 @@ The preview below automatically adapts to GitHub's light and dark themes:
 | `app/lib/ui/edu/` | Academic Studio visual tokens `edu_studio_tokens.dart`, Study Desk home `edu_study_desk.dart`, Bookshelf Drawer `edu_bookshelf_drawer.dart`, Material Intake sheet `edu_material_intake_sheet.dart`, Source Viewer sheet `edu_source_viewer_sheet.dart`, Exam Sprint bar `edu_sprint_bar.dart`, and Study Event Pill `edu_study_event_pill.dart` |
 | `app/lib/speech/edge_tts.dart`, `app/lib/speech/call/edu_board_call.dart` | Pure-Dart Edge TTS client (with `WordBoundary` timings & fallback) and full-duplex whiteboard voice lecturing |
 | `app/assets/skills/dsh-edu/`, `edu-board/`, `edu-practice/`, `edu-source/` | Managed tutoring skills: `dsh-edu` (core tutoring guide, bundled `ledger.mjs`, and `ui-preset.json`) plus entry skills `edu-board` (direct whiteboard lecture), `edu-practice` (masked-answer practice), and `edu-source` (original-page lookup) |
-| `sdk/edu-skill/` | Single source of truth for the local anti-self-deception ledger and real-number equivalence verifier (`ledger.mjs`, `real-equivalence.mjs`), bundled into `app/assets/skills/dsh-edu/ledger.mjs` via `node sdk/edu-skill/sync.mjs` |
+| `sdk/edu-skill/` | Single source of truth for the local study ledger and real-number equivalence verifier (`ledger.mjs`, `real-equivalence.mjs`), bundled into `app/assets/skills/dsh-edu/ledger.mjs` via `node sdk/edu-skill/sync.mjs` |
 | `packages/` | DSH client and core Dart packages (underlying compatibility preserved; non-study entries hidden at the education shell layer) |
 | `runtime/edu-opt/` | Pure-JS backend pedagogical optimization engine: exact math/worked-chain/speech verification `verify.mjs`, spoiler-free exam splitter `split-exam.mjs`, LinUCB contextual-bandit director `edu-director.mjs`, 5-wall anti-benchmaxxing harness `eval-opt.mjs`, and CLI `edu-opt-cli.mjs` |
 | `runtime/` | Upstream DSH local runtime assembly, patch chain, and tests (including `runtime/tests/dsh-edu-ledger.test.mjs` and `runtime/tests/dsh-edu-opt.test.mjs`) |
@@ -142,7 +142,7 @@ Scan the QR code below with QQ to join the **DSH-EDU QQ Beta Group** (Chinese) f
 Requires Flutter `3.47.7`, Node `>= 20` (CI and local verified on Node `22.24.0`), and Python 3. Before running Flutter widget tests, ensure `DSH_TEST_FONT_DIR` points to a directory containing `NotoSansCJK-{Light,Regular,Bold}.ttc` (defaults to `/usr/share/fonts/noto-cjk` on Linux; on macOS, export `DSH_TEST_FONT_DIR="$HOME/Developer/dsh-test-fonts"` matching the macOS build script, otherwise widget tests fail immediately with `Test font missing`).
 
 ```bash
-# 1. Managed skill sync, local anti-self-deception ledger, backend pedagogical optimizer & 5-wall anti-benchmaxxing gate, ui-preset, l10n, offline replay viewer & docs hygiene
+# 1. Managed skill sync, local study ledger, backend pedagogical optimizer & anti-benchmaxxing gate, ui-preset, l10n, offline replay viewer & docs hygiene
 node sdk/edu-skill/sync.mjs --check
 node --test runtime/tests/dsh-edu-ledger.test.mjs runtime/tests/dsh-edu-opt.test.mjs
 node runtime/edu-opt/edu-opt-cli.mjs --verify-anti-benchmax
