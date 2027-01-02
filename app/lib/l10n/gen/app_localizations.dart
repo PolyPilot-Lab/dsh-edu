@@ -20700,6 +20700,12 @@ abstract class L10n {
   /// **'查看答案只会把这道题标为已看，其他题的答案仍会遮挡。'**
   String get eduSourceOneNotice;
 
+  /// No description provided for @eduSourceAssistedNotice.
+  ///
+  /// In zh, this message translates to:
+  /// **'查看后本题算受助。'**
+  String get eduSourceAssistedNotice;
+
   /// No description provided for @eduSourceGroupNotice.
   ///
   /// In zh, this message translates to:

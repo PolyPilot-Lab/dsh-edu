@@ -1170,13 +1170,6 @@ List<EduMicroRetestItem> buildQueue(
   now: now,
 );
 
-/// Optional deterministic answer verifier used when a caller already owns
-/// authoritative objective grading for each [EduMicroRetestItem].
-typedef EduMicroRetestAnswerVerifier = EduAnswerVerification Function(
-  EduMicroRetestItem item,
-  String studentAnswer,
-);
-
 final RegExp _kExpectedChoiceKeyRe = RegExp(r'^[A-H]$');
 final RegExp _kStudentChoiceInputRe = RegExp(
   r'^(?:选(?:项|择)?\s*)?[（(【\[]?\s*([A-H])\s*[）)】\]]?$',
@@ -1314,6 +1307,9 @@ EduAnswerVerification verifyMicroRetestAnswer(
   return const EduAnswerVerification(isCorrect: false, method: EduAnswerMatchMethod.normalizedText, detail: '与参考答案不一致');
 }
 
+/// Optional authoritative grader overriding [verifyMicroRetestAnswer] for a session.
+typedef EduMicroRetestVerifier = EduAnswerVerification Function(EduMicroRetestItem item, String studentAnswer);
+
 /// Pure-Dart state machine driving one 3-minute closed-book micro-retest run.
 ///
 /// Enforces two strict learning invariants:
@@ -1346,7 +1342,7 @@ final class EduMicroRetestSession {
     Duration timeBudget = eduDefaultMicroRetestBudget,
     String? focusSubject,
     DateTime? now,
-    EduMicroRetestAnswerVerifier? verifyAnswer,
+    EduMicroRetestVerifier? verifyAnswer,
   }) {
     final clock = (now ?? DateTime.now()).toUtc();
     return EduMicroRetestSession(
@@ -1366,13 +1362,13 @@ final class EduMicroRetestSession {
   final List<EduMicroRetestItem> queue;
   final Duration timeBudget;
   final DateTime startedAt;
-  final EduMicroRetestAnswerVerifier? verifyAnswer;
 
   final List<EduMicroRetestAttempt> _attempts = <EduMicroRetestAttempt>[];
   int _currentIndex = 0;
 
   final Set<String> _revealedItemIds;
   final Set<String> _revealedStemKeys;
+  final EduMicroRetestVerifier? verifyAnswer;
   bool _currentAnswerRevealed = false;
   String _currentSubmittedAnswer = '';
   EduAnswerVerification? _currentVerification;
@@ -1422,6 +1418,12 @@ final class EduMicroRetestSession {
 
   int get totalElapsedSeconds => _attempts.fold<int>(0, (sum, a) => sum + a.elapsedSeconds);
 
+  /// Evaluates [studentAnswer] for [item] using the session's authoritative
+  /// grader without mutating session state.
+  EduAnswerVerification evaluateAnswer(EduMicroRetestItem item, String studentAnswer) =>
+      verifyAnswer?.call(item, studentAnswer) ??
+      verifyMicroRetestAnswer(item.expectedAnswer, studentAnswer, acceptedAliases: item.acceptedAliases);
+
   /// Submits [studentAnswer] for local verification on the current item.
   ///
   /// If feedback or [revealAnswer] already exposed the solution, even an
@@ -1434,13 +1436,7 @@ final class EduMicroRetestSession {
     }
 
     _currentSubmittedAnswer = studentAnswer.trim();
-    final verification =
-        verifyAnswer?.call(item, _currentSubmittedAnswer) ??
-        verifyMicroRetestAnswer(
-          item.expectedAnswer,
-          _currentSubmittedAnswer,
-          acceptedAliases: item.acceptedAliases,
-        );
+    final verification = evaluateAnswer(item, _currentSubmittedAnswer);
     _currentVerification = verification;
 
     if (currentAnswerRevealed) {

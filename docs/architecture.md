@@ -91,7 +91,7 @@ flowchart TB
 | `runtime/media/dsh-media/` | 捆绑的 Cordis 媒体生成插件（图/视频模型目录与适配器） | `runtime/media/dsh-media/package.json`、`runtime/media/dsh-media/data/models.json` |
 | `runtime/ios/` | iOS 特化运行时（NodeHost C++、手机/浏览器/系统工具、可选 iSH guest、ImageIO 适配） | `runtime/ios/host/`、`runtime/ios/phone/`、`runtime/ios/guest/` |
 | `runtime/ohos/` | 鸿蒙专属本机运行时（Node 宿主、虚拟进程、生命周期、组成器、TinyEMU Linux）；本机 profile 准备限主线程 CLI，iOS 特化移除该启动入口 | `runtime/ohos/README.md`、`runtime/ohos/package/compose-runtime.py`、`runtime/ohos/preload.mjs`、`runtime/ohos/local-web-preload.mjs` |
-| `runtime/edu-opt/` | DSH-EDU 后端教育优化引擎（纯 JS 数学/推导/口播校验、试卷拆题、上下文赌博机路由与五重防刷分评估门禁） | `runtime/edu-opt/index.mjs`、`runtime/edu-opt/edu-director.mjs`、`runtime/edu-opt/verify.mjs`、`runtime/edu-opt/eval-opt.mjs`、`runtime/edu-opt/edu-opt-cli.mjs` |
+| `runtime/edu-opt/` | DSH-EDU 后端教育优化引擎（纯 JS 数学/推导/口播校验、试卷拆题、上下文赌博机路由与五重防刷分评估门禁） | `runtime/edu-opt/index.mjs`、`runtime/edu-opt/edu-director.mjs`、`runtime/edu-opt/verify.mjs`、`runtime/edu-opt/eval-opt.mjs`、`runtime/edu-opt/finals-benchmark.mjs`、`runtime/edu-opt/edu-opt-cli.mjs` |
 | `sdk/plugin-kit/` | 原生插件作者 SDK（schema、校验器、视图解析 JS 孪生、测试宿主、技能真源） | `sdk/plugin-kit/bin/check.mjs`、`sdk/plugin-kit/schema/` |
 | `examples/plugins/` | 原生插件示例包与 `e2e/` 宿主端到端测试 | `examples/plugins/e2e/host-e2e.mjs` |
 | `tooling/` | 跨端打包、热重载、发布、三端门禁、鲸屿 3D 构建、文档检查与手机评测工具 | `tooling/build-apk.sh`、`tooling/dev-run.sh`、`tooling/ios/`、`tooling/ohos/`、`tooling/whale-island/` |

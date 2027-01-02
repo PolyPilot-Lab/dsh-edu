@@ -541,7 +541,7 @@ void main() {
       (container.read(activeHostProvider.notifier) as _MutableHost).setHost(hostB);
       await pumpFrames(tester);
 
-      final revealBtn = find.text('查看原卷参考答案（记为已看）');
+      final revealBtn = find.text('看参考答案');
       await tester.ensureVisible(revealBtn);
       await tester.tap(revealBtn);
       await pumpFrames(tester);

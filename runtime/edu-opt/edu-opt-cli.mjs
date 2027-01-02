@@ -18,6 +18,7 @@ import {
   evaluateParetoPromotionGate,
   metamorphicPerturb,
 } from "./eval-opt.mjs";
+import { runFinalsBenchmarkCli } from "./finals-benchmark.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 
@@ -456,8 +457,9 @@ function isMain() {
   return resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url));
 }
 
-if (isMain()) {
+function main() {
   const args = process.argv.slice(2);
+  if (args.includes("--finals-benchmark")) return runFinalsBenchmarkCli(args);
   const policyPath = args.includes("--policy")
     ? resolve(args[args.indexOf("--policy") + 1])
     : join(HERE, "policy-bundle.v1.json");
@@ -483,3 +485,5 @@ if (isMain()) {
   process.stdout.write(JSON.stringify(printable, null, 2) + "\n");
   process.exit(report.promoted ? 0 : 1);
 }
+
+if (isMain()) main();

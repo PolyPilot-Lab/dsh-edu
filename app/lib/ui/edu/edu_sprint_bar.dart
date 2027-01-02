@@ -145,6 +145,8 @@ class EduSprintBar extends StatelessWidget {
     this.onDefer,
     this.onNext,
     this.onViewSummary,
+    this.onCancel,
+    this.timerOnly = false,
     this.surface,
     this.nextLabel,
   });
@@ -163,11 +165,15 @@ class EduSprintBar extends StatelessWidget {
   /// Ends the sprint and opens its summary, either early or on the last question.
   final VoidCallback? onViewSummary;
 
+  /// Optional one-tap cancel/exit handler to stop and dismiss the countdown immediately.
+  final VoidCallback? onCancel;
+
   /// Optional board surface for palette harmonization; null follows app brightness.
   final EduBoardSurface? surface;
 
   /// Optional override for the primary advance button label.
   final String? nextLabel;
+  final bool timerOnly;
 
   static const double _borderWidth = 1.05;
 
@@ -178,11 +184,13 @@ class EduSprintBar extends StatelessWidget {
     required double barOuterWidth,
     required double textScale,
     required bool showEarlySummary,
+    bool showCancel = false,
   }) {
     final innerMaxWidth = math.max(0.0, barOuterWidth - _borderWidth * 2);
     final layout = _SprintBarLayout.resolve(
       state: state,
       showEarlySummary: showEarlySummary,
+      showCancel: showCancel,
       maxWidth: innerMaxWidth,
       textScale: textScale,
     );
@@ -195,14 +203,21 @@ class EduSprintBar extends StatelessWidget {
     const frameChrome = 34.0;
 
     if (layout.wide) {
-      return frameChrome + buttonHeight + secondRowHeight;
+      final rowHeight = showCancel ? math.max(buttonHeight, 38.0) : buttonHeight;
+      return frameChrome + rowHeight + secondRowHeight;
     }
 
-    final headerLineHeight = math.max(30.0, 28.0 * scale);
-    final headerWraps = innerMaxWidth < (state.isCyclePlan ? 540.0 : 440.0) * scale;
-    final cyclePillWraps = state.isCyclePlan && innerMaxWidth < 360.0 * scale;
+    final headerAvailableWidth = math.max(0.0, innerMaxWidth - (showCancel ? 40.0 : 0.0));
+    final headerLineHeight = math.max(showCancel ? 36.0 : 30.0, 28.0 * scale);
+    final wrappedLineHeight = math.max(30.0, 28.0 * scale);
+    final headerWraps = headerAvailableWidth < (state.isCyclePlan ? 540.0 : 440.0) * scale;
+    final cyclePillWraps = state.isCyclePlan && headerAvailableWidth < 360.0 * scale;
+    final cycleTextWraps = state.isCyclePlan && headerAvailableWidth < 260.0 * scale;
     final headerHeight =
-        headerLineHeight + (headerWraps ? 6.0 + headerLineHeight : 0.0) + (cyclePillWraps ? 20.0 * scale : 0.0);
+        headerLineHeight +
+        (headerWraps ? 6.0 + wrappedLineHeight : 0.0) +
+        (cyclePillWraps ? 20.0 * scale : 0.0) +
+        (cycleTextWraps ? 20.0 * scale : 0.0);
     final actionRows = !layout.wrapActions
         ? 1
         : (showEarlySummary && innerMaxWidth < 280.0 * scale)
@@ -258,9 +273,36 @@ class EduSprintBar extends StatelessWidget {
             LayoutBuilder(
               builder: (context, constraints) {
                 final textScale = MediaQuery.textScalerOf(context).scale(1.0);
+                if (timerOnly) {
+                  return Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Align(
+                            alignment: Alignment.centerLeft,
+                            child: FittedBox(
+                              fit: BoxFit.scaleDown,
+                              child: _QuietTimerReadout(
+                                state: state,
+                                palette: palette,
+                                showRemainingMinutesSuffix: false,
+                              ),
+                            ),
+                          ),
+                        ),
+                        if (onCancel != null) ...[
+                          const SizedBox(width: 6),
+                          _buildCancelButton(palette, compact: true),
+                        ],
+                      ],
+                    ),
+                  );
+                }
                 final layout = _SprintBarLayout.resolve(
                   state: state,
                   showEarlySummary: _showEarlySummaryButton,
+                  showCancel: onCancel != null,
                   maxWidth: constraints.maxWidth,
                   textScale: textScale,
                 );
@@ -346,6 +388,10 @@ class EduSprintBar extends StatelessWidget {
             ],
             const SizedBox(width: 6),
             _buildNextButton(theme, palette, effectiveNext, effectiveNextLabel),
+            if (onCancel != null) ...[
+              const SizedBox(width: 6),
+              _buildCancelButton(palette, compact: false),
+            ],
           ],
         ),
         if (hasPreview || hasTally) ...[
@@ -387,33 +433,44 @@ class EduSprintBar extends StatelessWidget {
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Wrap(
-          spacing: 8,
-          runSpacing: 6,
-          crossAxisAlignment: WrapCrossAlignment.center,
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Flexible(child: _SubjectChip(subject: state.subject, palette: palette)),
-                const SizedBox(width: 7),
-                Text(
-                  '第 ${state.displayIndex} / ${state.totalQuestions} 题',
-                  maxLines: 1,
-                  softWrap: false,
-                  style: theme.textTheme.labelMedium?.copyWith(
-                    color: palette.inkPrimary,
-                    fontWeight: FontWeight.w700,
-                    fontFeatures: const [FontFeature.tabularFigures()],
+            Expanded(
+              child: Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Flexible(child: _SubjectChip(subject: state.subject, palette: palette)),
+                      const SizedBox(width: 7),
+                      Text(
+                        '第 ${state.displayIndex} / ${state.totalQuestions} 题',
+                        maxLines: 1,
+                        softWrap: false,
+                        style: theme.textTheme.labelMedium?.copyWith(
+                          color: palette.inkPrimary,
+                          fontWeight: FontWeight.w700,
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
+                      ),
+                    ],
                   ),
-                ),
-              ],
+                  _QuietTimerReadout(
+                    state: state,
+                    palette: palette,
+                    showRemainingMinutesSuffix: showTimerSuffix,
+                  ),
+                ],
+              ),
             ),
-            _QuietTimerReadout(
-              state: state,
-              palette: palette,
-              showRemainingMinutesSuffix: showTimerSuffix,
-            ),
+            if (onCancel != null) ...[
+              const SizedBox(width: 4),
+              _buildCancelButton(palette, compact: true),
+            ],
           ],
         ),
         if (hasPreview || hasTally) ...[
@@ -559,6 +616,40 @@ class EduSprintBar extends StatelessWidget {
     ),
     child: Text(label),
   );
+
+  Widget _buildCancelButton(EduBoardTilePalette palette, {required bool compact}) {
+    void cancel() {
+      Feel.tick();
+      onCancel!();
+    }
+
+    final size = compact ? 36.0 : 38.0;
+    return Tooltip(
+      message: '取消倒计时',
+      excludeFromSemantics: true,
+      child: MergeSemantics(
+        child: Semantics(
+          button: true,
+          enabled: true,
+          label: '取消倒计时',
+          child: Material(
+            color: Colors.transparent,
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+            clipBehavior: Clip.antiAlias,
+            child: InkWell(
+              key: const ValueKey('edu-sprint-bar-cancel'),
+              onTap: cancel,
+              child: SizedBox(
+                width: size,
+                height: size,
+                child: Icon(AppIcons.close, size: compact ? 15 : 16, color: palette.inkMuted),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 class _SprintBarLayout {
@@ -577,23 +668,25 @@ class _SprintBarLayout {
     required bool showEarlySummary,
     required double maxWidth,
     required double textScale,
+    bool showCancel = false,
   }) {
     // Fixed chrome (icons, borders, button padding, gaps) does not shrink below 1.0x.
     final layoutScale = textScale < 1.0 ? 1.0 : textScale;
     final hasStatusSuffix = state.paused || state.clampedRemainingSeconds <= 0;
     final hasHourClock = state.clampedRemainingSeconds >= 3600;
-    final wideMin = showEarlySummary
-        ? (hasStatusSuffix ? 676.0 : (hasHourClock ? 636.0 : 620.0))
-        : 600.0;
+    // Cancel button adds a 38dp target + 6dp gap in wide layout (44dp) and 36dp + 4dp in compact (40dp).
+    final cancelWideExtra = showCancel ? 44.0 : 0.0;
+    final wideMin =
+        (showEarlySummary ? (hasStatusSuffix ? 676.0 : (hasHourClock ? 636.0 : 620.0)) : 600.0) + cancelWideExtra;
     // Multi-day cycles show days/hours/minutes alongside pause state, so they stay in compact layout.
     final wide = !state.isCyclePlan && maxWidth >= wideMin * layoutScale;
     // ChatScreen caps EduSprintBar at AppSpace.floatingWidth (696dp -> 693.9dp inside border):
-    // - Compact rows (including all multi-day cycles) have no buttons on row 1, so suffixes fit from 460dp.
-    // - 3-button wide bars (final question or standalone) have room for clock suffixes from 660dp.
-    // - 4-button wide bars keep the tabular clock concise so subject + 2-digit count + 4 controls stay clear.
+    // - Compact rows (including all multi-day cycles) have no buttons on row 1, so suffixes fit from 460dp (+cancel).
+    // - 3-button wide bars (final question or standalone) have room for clock suffixes from 660dp (+cancel).
+    // - 4-button wide bars keep the tabular clock concise so subject + 2-digit count + controls stay clear.
     final showTimerSuffix = wide
-        ? (!showEarlySummary && maxWidth >= 660.0 * layoutScale)
-        : maxWidth >= 460.0 * layoutScale;
+        ? (!showEarlySummary && maxWidth >= (660.0 + cancelWideExtra) * layoutScale)
+        : maxWidth >= (460.0 + (showCancel ? 40.0 : 0.0)) * layoutScale;
     final wrapActions = !wide && maxWidth < (showEarlySummary ? 440.0 : 330.0) * layoutScale;
     return _SprintBarLayout(
       wide: wide,

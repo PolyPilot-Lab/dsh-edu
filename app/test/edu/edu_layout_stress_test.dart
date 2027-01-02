@@ -1538,7 +1538,7 @@ void main() {
         expect(find.byType(EduSourceViewerSheet), findsOneWidget);
         expect(find.textContaining('高等数学核心讲义.pdf'), findsOneWidget);
 
-        final revealBtn = find.text('查看原卷参考答案（记为已看）');
+        final revealBtn = find.text('看参考答案');
         await tester.ensureVisible(revealBtn);
         await tester.pumpAndSettle();
         await tester.tap(revealBtn);
@@ -1546,7 +1546,7 @@ void main() {
         guard.checkpoint(tester, '${vp.label} source viewer masked answer revealed');
         expect(find.text('已看'), findsOneWidget);
 
-        await tester.tap(find.text('关闭'));
+        await tester.tap(find.byTooltip('关闭'));
         await tester.pumpAndSettle();
         guard.checkpoint(tester, '${vp.label} source viewer closed');
 

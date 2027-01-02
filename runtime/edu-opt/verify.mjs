@@ -321,8 +321,21 @@ export function parseMathAst(raw) {
   const tokens = tokenizeMath(raw);
   if (!tokens || tokens.length === 0) return null;
   let pos = 0;
+  let depth = 0;
+  const MAX_AST_DEPTH = 64;
   const peek = () => tokens[pos] || null;
   const consume = () => tokens[pos++] || null;
+  const withDepth = (fn) => {
+    if (++depth > MAX_AST_DEPTH) {
+      depth--;
+      return null;
+    }
+    try {
+      return fn();
+    } finally {
+      depth--;
+    }
+  };
 
   function parseAdd() {
     let left = parseMul();
@@ -351,7 +364,7 @@ export function parseMathAst(raw) {
   function parseUnary() {
     if (peek()?.type === "op" && (peek().value === "+" || peek().value === "-")) {
       const op = consume().value;
-      const arg = parseUnary();
+      const arg = withDepth(parseUnary);
       if (!arg) return null;
       return op === "+" ? arg : { kind: "neg", arg };
     }
@@ -431,7 +444,7 @@ export function parseMathAst(raw) {
     }
     if (t.type === "op" && t.value === "(") {
       consume();
-      const inner = parseAdd();
+      const inner = withDepth(parseAdd);
       if (!inner || peek()?.type !== "op" || peek().value !== ")") return null;
       consume();
       return inner;
@@ -702,7 +715,8 @@ export function auditWorkedChain(chainExpr, claimedAnswer = null) {
 function parseExprOrEquation(raw) {
   const norm = normalizeMathText(raw);
   if (!norm) return null;
-  const parts = norm.split("=").map((s) => s.trim()).filter(Boolean);
+  const parts = norm.split("=").map((s) => s.trim());
+  if (parts.some((part) => !part)) return null;
   if (parts.length === 1) return parseMathAst(parts[0]);
   if (parts.length === 2) {
     const l = parseMathAst(parts[0]);
@@ -717,6 +731,8 @@ function flattenAddTerms(node, out = []) {
   if (node.kind === "bin" && (node.op === "+" || node.op === "-")) {
     flattenAddTerms(node.left, out);
     flattenAddTerms(node.right, out);
+  } else if (node.kind === "neg") {
+    flattenAddTerms(node.arg, out);
   } else {
     out.push(node);
   }
@@ -728,8 +744,6 @@ function flattenMulFactors(node, out = []) {
     flattenMulFactors(node.left, out);
     flattenMulFactors(node.right, out);
   } else if (node.kind === "neg") {
-    // Absorb unary minus into multiplicative scalar constant so -5*x matches 2*x
-    out.push({ kind: "num", value: -1 });
     flattenMulFactors(node.arg, out);
   } else {
     out.push(node);
@@ -749,9 +763,8 @@ function canonicalizeStructure(node) {
     return { kind: "fn", name: node.name, arg: canonicalizeStructure(node.arg) };
   }
   if (node.kind === "neg") {
-    // Normalize -x -> (* C x) and -5 -> C
-    if (node.arg.kind === "num") return { kind: "C" };
-    return canonicalizeStructure({ kind: "bin", op: "*", left: { kind: "num", value: -1 }, right: node.arg });
+    // Strip unary minus consistently with binary subtraction so `-x + 3` matches `3 - x`.
+    return canonicalizeStructure(node.arg);
   }
   if (node.kind === "bin") {
     if (node.op === "+" || node.op === "-") {
@@ -825,12 +838,12 @@ function serializeWithVarMap(node, varMapping, bag = null) {
   return sig;
 }
 
-function permutations(arr) {
-  if (arr.length <= 1) return [arr];
+function kPermutations(arr, k) {
+  if (k === 0) return [[]];
   const res = [];
   for (let i = 0; i < arr.length; i++) {
     const rest = [...arr.slice(0, i), ...arr.slice(i + 1)];
-    for (const p of permutations(rest)) res.push([arr[i], ...p]);
+    for (const p of kPermutations(rest, k - 1)) res.push([arr[i], ...p]);
   }
   return res;
 }
@@ -860,26 +873,24 @@ export function computeVariantStructuralDistance(origExpr, candExpr) {
   const b = canonicalizeStructure(rawB);
   const varsA = Array.from(collectVars(rawA)).sort();
   const varsB = Array.from(collectVars(rawB)).sort();
+  // Outside the exact bijection budget, alphabetical pairing can certify
+  // a pure rename as a new problem. Leave the variant unverified instead.
+  if (Math.max(varsA.length, varsB.length) > 4) return null;
 
   const mapA = new Map(varsA.map((v, idx) => [v, `V${idx}`]));
   const bagA = [];
   const skelA = serializeWithVarMap(a, mapA, bagA);
 
-  // Try optimal variable bijection (exact up to 4 variables; sorted fallback for > 4)
   const candidateMaps = [];
-  if (varsB.length > 0 && varsB.length <= 4) {
+  if (varsB.length > 0) {
     const labelPool = Array.from({ length: Math.max(varsA.length, varsB.length) }, (_, idx) => `V${idx}`);
-    if (varsB.length === labelPool.length) {
-      for (const perm of permutations(labelPool)) {
-        candidateMaps.push(new Map(varsB.map((v, idx) => [v, perm[idx]])));
-      }
-    } else {
-      for (const perm of permutations(varsB)) {
-        candidateMaps.push(new Map(perm.map((v, idx) => [v, `V${idx}`])));
-      }
+    // Enumerate every injection of varsB into labelPool so specialization/parameter-dropping
+    // preserves metric symmetry and variable-renaming invariance.
+    for (const chosen of kPermutations(labelPool, varsB.length)) {
+      candidateMaps.push(new Map(varsB.map((v, idx) => [v, chosen[idx]])));
     }
   } else {
-    candidateMaps.push(new Map(varsB.map((v, idx) => [v, `V${idx}`])));
+    candidateMaps.push(new Map());
   }
 
   let bestDist = Number.POSITIVE_INFINITY;

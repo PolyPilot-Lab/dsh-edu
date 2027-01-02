@@ -69,7 +69,7 @@ void main() {
     await pumpFrames(tester);
   }
 
-  Future<ProviderContainer> open(WidgetTester tester, {bool seen = false}) async {
+  Future<ProviderContainer> open(WidgetTester tester, {bool seen = false, bool due = true}) async {
     file.writeAsStringSync(
       jsonEncode({
         'v': 1,
@@ -77,8 +77,8 @@ void main() {
           {
             'key': '数学/练习.csv·第1题',
             'sessionId': 'original',
-            'status': 'independent_pass',
-            'nextReviewAt': now.toIso8601String(),
+            'status': due ? 'independent_pass' : 'unattempted',
+            if (due) 'nextReviewAt': now.toIso8601String(),
             'updatedAt': '2027-01-01',
             'sourceRef': '参考答案：5',
             'seenAnswer': seen,
@@ -126,6 +126,17 @@ void main() {
       expect(saved().nextReviewAt, answer == '5' ? '2027-01-05T00:00:00.000Z' : null);
     });
   }
+
+  testWidgets('a subject with only unattempted work opens a native retest without drafting', (tester) async {
+    final container = await open(tester, due: false);
+    expect(find.byType(EduMicroRetestSheet), findsOneWidget);
+    expect(find.text('请计算 2 加 3 的结果？'), findsOneWidget);
+    expect(container.read(composeInboxProvider), isEmpty);
+    await tester.tap(find.byTooltip('关闭微复测'));
+    await pumpFrames(tester);
+    expect(find.text('开始本科目复测'), findsOneWidget);
+    expect(saved().status, StudyItemStatus.unattempted);
+  });
 
   testWidgets('exposed cards cannot replay the original or insert prompts', (tester) async {
     final container = await open(tester, seen: true);
