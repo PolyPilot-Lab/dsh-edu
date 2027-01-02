@@ -653,10 +653,12 @@ void main() {
 
       await tester.pumpWidget(_wrapStudioApp(Scaffold(body: EduFeynmanSheet(boardDoc: _sampleCalculusBoard()))));
 
+      expect(find.text('先合书，用自己的话讲一遍'), findsOneWidget);
       expect(find.textContaining('辅助函数'), findsNothing);
       await tester.tap(find.byKey(const Key('feynman_peek_toggle')));
       await tester.pumpAndSettle();
 
+      expect(find.text('原板书已展开，这一步不算独立讲透'), findsOneWidget);
       expect(find.textContaining('辅助函数'), findsOneWidget);
       expect(find.text('收起原板书（已看）'), findsOneWidget);
 
@@ -664,6 +666,9 @@ void main() {
       await tester.tap(find.byKey(const Key('feynman_peek_toggle')));
       await tester.pumpAndSettle();
       expect(find.textContaining('辅助函数'), findsNothing);
+      expect(find.text('先合书，用自己的话讲一遍'), findsNothing);
+      expect(find.text('原板书已收起（已看过，这一步不算独立讲透）'), findsOneWidget);
+      expect(find.text('展开原板书（已看）'), findsOneWidget);
 
       await tester.enterText(
         find.byKey(const Key('feynman_explanation_input')),

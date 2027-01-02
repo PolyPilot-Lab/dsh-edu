@@ -528,6 +528,12 @@ class _EduFeynmanSheetState extends State<EduFeynmanSheet> {
   ) {
     final textTheme = Theme.of(context).textTheme;
     final peekToggleLabel = refExpanded ? '收起原板书（已看）' : (cpState.peeked ? '展开原板书（已看）' : '查看原板书（不算独立）');
+    final showPeekWarning = refExpanded || cpState.peeked;
+    final refHeaderText = refExpanded
+        ? '原板书已展开，这一步不算独立讲透'
+        : cpState.peeked
+        ? '原板书已收起（已看过，这一步不算独立讲透）'
+        : '先合书，用自己的话讲一遍';
 
     return Container(
       decoration: BoxDecoration(
@@ -572,10 +578,10 @@ class _EduFeynmanSheetState extends State<EduFeynmanSheet> {
             width: double.infinity,
             padding: const EdgeInsets.all(AppSpace.md),
             decoration: BoxDecoration(
-              color: refExpanded ? palette.amberContainer.withValues(alpha: 0.42) : palette.codeWellBg,
+              color: showPeekWarning ? palette.amberContainer.withValues(alpha: 0.42) : palette.codeWellBg,
               borderRadius: AppShape.radiusSm,
               border: Border.all(
-                color: refExpanded ? palette.amber.withValues(alpha: 0.55) : palette.codeWellBorder,
+                color: showPeekWarning ? palette.amber.withValues(alpha: 0.55) : palette.codeWellBorder,
                 width: 0.75,
               ),
             ),
@@ -585,16 +591,16 @@ class _EduFeynmanSheetState extends State<EduFeynmanSheet> {
                 Row(
                   children: [
                     Icon(
-                      refExpanded ? AppIcons.showSecret : AppIcons.lock,
+                      refExpanded ? AppIcons.showSecret : (cpState.peeked ? AppIcons.warning : AppIcons.lock),
                       size: 15,
-                      color: refExpanded ? palette.onAmberContainer : palette.inkSecondary,
+                      color: showPeekWarning ? palette.onAmberContainer : palette.inkSecondary,
                     ),
                     const SizedBox(width: 6),
                     Expanded(
                       child: Text(
-                        refExpanded ? '原板书已展开，这一步不算独立讲透' : '先合书，用自己的话讲一遍',
+                        refHeaderText,
                         style: textTheme.labelMedium?.copyWith(
-                          color: refExpanded ? palette.onAmberContainer : palette.inkSecondary,
+                          color: showPeekWarning ? palette.onAmberContainer : palette.inkSecondary,
                           fontWeight: FontWeight.w600,
                         ),
                       ),

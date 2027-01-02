@@ -813,7 +813,39 @@ void main() {
       expect(find.textContaining('42'), findsNothing);
       await submit(tester, '42');
       expect(find.text('独立答对'), findsNothing);
+      expect(find.textContaining('看过解析'), findsNothing);
+      expect(find.textContaining('已看解析'), findsNothing);
+      expect(find.textContaining('参考答案'), findsNothing);
+      expect(find.text('非首次独立作答 · 本题不算独立过'), findsOneWidget);
+      expect(find.text('本题已非首次独立作答，答对仅作跟练，请标出错因，下次独立再测一次。'), findsOneWidget);
       expect(find.text('选择错因（必选）'), findsOneWidget);
+      expect(tester.widget<FilledButton>(find.byKey(EduMicroRetestSheet.nextButtonKey)).onPressed, isNull);
+    });
+
+    testWidgets('answer-only card without explanation uses reference-answer copy instead of explanation copy', (
+      tester,
+    ) async {
+      _setViewport(tester, const Size(768, 1024));
+      final answerOnly = EduMicroRetestItem(
+        id: 'answer-only',
+        subject: '数学',
+        prompt: '计算 6 × 7',
+        expectedAnswer: '42',
+      );
+      await tester.pumpWidget(_wrapStudio(EduMicroRetestSheet(items: [answerOnly], enableCountdownTimer: false)));
+
+      await tester.tap(find.byKey(EduMicroRetestSheet.revealButtonKey));
+      await tester.pumpAndSettle();
+      expect(find.text('参考答案：42'), findsOneWidget);
+      expect(find.text('已看参考答案（不算独立过）'), findsOneWidget);
+      expect(find.textContaining('已看解析'), findsNothing);
+
+      await submit(tester, '42');
+      expect(find.text('独立答对'), findsNothing);
+      expect(find.textContaining('看过解析'), findsNothing);
+      expect(find.textContaining('已看解析'), findsNothing);
+      expect(find.text('已看参考答案 · 本题不算独立过'), findsOneWidget);
+      expect(find.text('看过参考答案后答对仅作跟练，请标出错因，下次独立再测一次。'), findsOneWidget);
       expect(tester.widget<FilledButton>(find.byKey(EduMicroRetestSheet.nextButtonKey)).onPressed, isNull);
     });
 

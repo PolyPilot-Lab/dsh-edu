@@ -135,12 +135,16 @@ void main() {
         ),
       );
 
+      // Initial action row must warn upfront that peeking a hint forfeits independent pass.
+      expect(find.text('看一步提示（不算独立过）'), findsOneWidget);
+
       await tester.enterText(find.byKey(const ValueKey('edu-closed-book-calc-input')), '30/40');
       await tester.pump();
       await tester.tap(find.byKey(const ValueKey('edu-closed-book-submit')));
       await tester.pumpAndSettle();
 
       expect(find.text('✓ 独立过 · 已加入明日复测'), findsNothing);
+      expect(find.text('看一步提示（不算独立过）'), findsOneWidget);
       expect(find.text('公式记混'), findsOneWidget);
       expect(find.text('符号算错'), findsOneWidget);
       expect(find.text('题意看偏'), findsOneWidget);
@@ -318,6 +322,47 @@ void main() {
       expect(results.single.outcome, EduGateOutcome.selfChecked);
       expect(results.single.outcome, isNot(EduGateOutcome.independentPass));
       expect(find.text('✓ 独立过 · 已加入明日复测'), findsNothing);
+      expect(find.text('已自评写全'), findsOneWidget);
+      expect(find.text('已核对完成（自评不算独立过），后续可继续复习。'), findsOneWidget);
+      expect(find.textContaining('客观题'), findsNothing);
+    });
+
+    testWidgets('unverifiable objective self-check banner never mislabels task as subjective or implies independentPass', (
+      tester,
+    ) async {
+      const unverifiableCalc = EduClosedBookTask(
+        variantKey: 'calc-unverifiable-v1',
+        originalKey: 'calc-unverifiable-orig',
+        stem: '写出方程组 Ax = 0 的基础解系。',
+        kind: EduVariantKind.calculation,
+      );
+
+      final results = <EduClosedBookResult>[];
+      await tester.pumpWidget(
+        _wrap(
+          EduClosedBookGatePanel(
+            task: unverifiableCalc,
+            onCompleted: results.add,
+          ),
+        ),
+      );
+
+      await tester.enterText(find.byKey(const ValueKey('edu-closed-book-calc-input')), '(1, -1, 0)^T');
+      await tester.pump();
+      await tester.tap(find.byKey(const ValueKey('edu-closed-book-submit')));
+      await tester.pumpAndSettle();
+
+      final completeBtn = find.byKey(const ValueKey('edu-closed-book-self-complete'));
+      await tester.ensureVisible(completeBtn);
+      await tester.tap(completeBtn);
+      await tester.pumpAndSettle();
+
+      expect(results, hasLength(1));
+      expect(results.single.outcome, EduGateOutcome.selfChecked);
+      expect(find.text('已自评写全'), findsOneWidget);
+      expect(find.text('已核对完成（自评不算独立过），后续可继续复习。'), findsOneWidget);
+      expect(find.textContaining('主观题'), findsNothing);
+      expect(find.textContaining('客观题'), findsNothing);
     });
 
     testWidgets('custom verifier callback overrides or falls back to built-in verifier on null', (tester) async {

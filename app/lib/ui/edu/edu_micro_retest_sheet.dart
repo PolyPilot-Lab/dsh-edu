@@ -816,13 +816,26 @@ class _EduMicroRetestSheetState extends State<EduMicroRetestSheet> {
       bannerTitle = '独立答对';
       bannerSubtitle = verification?.detail ?? '闭卷核验通过。';
     } else if (isRevealed) {
+      final hasExplanation = item.solutionSteps.trim().isNotEmpty;
       bannerBg = palette.amberContainer;
       bannerFg = palette.onAmberContainer;
       bannerIcon = AppIcons.warning;
-      bannerTitle = _blockedByRevealBanner ? '已看解析 · 本题不算独立过' : '已看解析（不算独立过）';
-      bannerSubtitle = _blockedByRevealBanner
-          ? '看过解析后答对仅作跟练，请标出错因，下次独立再测一次。'
-          : '本题不算独立过关，标一下卡住的原因，方便下次重点练。';
+      if (hasExplanation) {
+        bannerTitle = _blockedByRevealBanner ? '已看解析 · 本题不算独立过' : '已看解析（不算独立过）';
+        bannerSubtitle = _blockedByRevealBanner
+            ? '看过解析后答对仅作跟练，请标出错因，下次独立再测一次。'
+            : '本题不算独立过关，标一下卡住的原因，方便下次重点练。';
+      } else if (item.hasReference) {
+        bannerTitle = _blockedByRevealBanner ? '已看参考答案 · 本题不算独立过' : '已看参考答案（不算独立过）';
+        bannerSubtitle = _blockedByRevealBanner
+            ? '看过参考答案后答对仅作跟练，请标出错因，下次独立再测一次。'
+            : '本题不算独立过关，标一下卡住的原因，方便下次重点练。';
+      } else {
+        bannerTitle = _blockedByRevealBanner ? '非首次独立作答 · 本题不算独立过' : '已结束独立作答（不算独立过）';
+        bannerSubtitle = _blockedByRevealBanner
+            ? '本题已非首次独立作答，答对仅作跟练，请标出错因，下次独立再测一次。'
+            : '本题暂无参考解析，本次不算独立过关，标一下卡住的原因，方便下次重点练。';
+      }
     } else {
       bannerBg = palette.teacherRedContainer;
       bannerFg = palette.onTeacherRedContainer;

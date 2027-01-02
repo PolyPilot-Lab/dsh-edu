@@ -478,7 +478,7 @@ class EduClosedBookGatePanel extends StatefulWidget {
   /// A non-null message means the ledger did not confirm the displayed outcome.
   final Future<String?> Function(EduClosedBookResult)? onSave;
 
-  /// Invoked immediately when the student taps 「偷看一步提示」.
+  /// Invoked immediately when the student taps 「看一步提示（不算独立过）」.
   final VoidCallback? onPeekHint;
 
   /// Invoked when the student taps 「回看刚才讲解」 after a miss or missing points.
@@ -495,7 +495,7 @@ class EduClosedBookGatePanel extends StatefulWidget {
   final bool initiallyPeeked;
   final bool initiallyWrongChoice;
 
-  /// Optional step hint displayed when 「偷看一步提示」 is tapped (overrides `task.hint`).
+  /// Optional step hint displayed when 「看一步提示（不算独立过）」 is tapped (overrides `task.hint`).
   final String? hintText;
 
   /// Mistake diagnostic tags shown after an incorrect attempt.
@@ -1635,7 +1635,7 @@ class _EduClosedBookGatePanelState extends State<EduClosedBookGatePanel> {
                   textStyle: theme.textTheme.labelMedium?.copyWith(fontWeight: FontWeight.w600),
                 ),
                 icon: const Icon(AppIcons.tip, size: 14),
-                label: const Text('看一步提示'),
+                label: const Text('看一步提示（不算独立过）'),
               ),
           ],
         ),
@@ -1685,7 +1685,7 @@ class _EduClosedBookGatePanelState extends State<EduClosedBookGatePanel> {
             textStyle: theme.textTheme.labelMedium?.copyWith(fontWeight: FontWeight.w600, fontSize: 13),
           ),
           icon: Icon(AppIcons.tip, size: 14, color: palette.inkSecondary),
-          label: const Text('看一步提示'),
+          label: const Text('看一步提示（不算独立过）'),
         ),
       TextButton(
         key: const ValueKey('edu-closed-book-skip'),
@@ -1758,7 +1758,7 @@ class _EduClosedBookGatePanelState extends State<EduClosedBookGatePanel> {
         palette.accent,
         AppIcons.completed,
         '已自评写全',
-        '主观题已核对完成（不算客观题独立过），后续可继续复习。',
+        '已核对完成（自评不算独立过），后续可继续复习。',
       ),
       EduGateOutcome.needsReview => (
         _cappedRetryPass ? tokens.warnBg : tokens.errBg,
