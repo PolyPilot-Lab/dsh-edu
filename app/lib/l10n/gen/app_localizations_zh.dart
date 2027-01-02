@@ -11222,6 +11222,36 @@ class L10nZh extends L10n {
   String get systemImeMemory => '证据只放内存、重启即清，新采集会覆盖旧的。仅在手动「让 AI 看诊断」或导出 ZIP 时附带；清除不影响已导出的文件。';
 
   @override
+  String get eduBoardImageAltFallback => '白板配图';
+
+  @override
+  String get eduBoardImageMissing => '本地配图暂不可用';
+
+  @override
+  String get eduBoardImageRefocusNew => '聚焦新内容';
+
+  @override
+  String get eduBoardImageRefocus => '回到聚焦';
+
+  @override
+  String get eduBoardImageLightboxTitleFallback => '原图预览';
+
+  @override
+  String get eduBoardImageFocusHighlight => '聚焦高亮';
+
+  @override
+  String get eduBoardImageZoomOut => '缩小';
+
+  @override
+  String get eduBoardImageZoomIn => '放大';
+
+  @override
+  String get eduBoardImageResetZoom => '重置缩放';
+
+  @override
+  String get eduBoardImageFullscreen => '全屏缩放查看';
+
+  @override
   String eduSourceRevealOne(String number) {
     return '查看第 $number 题答案';
   }
@@ -11232,19 +11262,22 @@ class L10nZh extends L10n {
   }
 
   @override
-  String get eduSourceOneNotice => '查看答案只会把当前题记为已看。其余题目保持遮挡。';
+  String get eduSourceOneNotice => '查看答案只会把这道题标为已看，其他题的答案仍会遮挡。';
 
   @override
-  String get eduSourceGroupNotice => '无法按题号拆分这组答案。查看后，这份材料里已识别的题目会全部记为已看。';
+  String get eduSourceAssistedNotice => '查看后本题算受助。';
 
   @override
-  String get eduSourceFileNotice => '无法按题号拆分这组答案。查看后，这份材料会记为已看。';
+  String get eduSourceGroupNotice => '这组答案无法按题分开。查看后，这份资料里已识别的题目都会标为已看。';
 
   @override
-  String get eduSourceSaved => '已记为已看';
+  String get eduSourceFileNotice => '这组答案无法按题分开，查看后这份资料会算已看。';
 
   @override
-  String get eduSourceSaveFailed => '未能保存查看记录，答案仍然遮挡。请重试。';
+  String get eduSourceSaved => '已看';
+
+  @override
+  String get eduSourceSaveFailed => '记录没存上，答案先保持遮挡，请重试。';
 
   @override
   String get eduSourceHide => '重新遮挡';
@@ -15409,6 +15442,21 @@ class L10nZh extends L10n {
 
   @override
   String get hubPrivacy => '隐私与分享';
+
+  @override
+  String get eduPrivacyTitle => '隐私';
+
+  @override
+  String get eduPrivacyEmptyTitle => '学习数据保存在本机';
+
+  @override
+  String get eduPrivacyEmptyMessage => '不收集匿名使用统计。除你主动发送给模型、联网语音识别或微软 Edge 朗读服务的内容外，学习账本、白板存档与密钥均保存在本机。';
+
+  @override
+  String get eduPrivacyFootnoteWithLog => '不收集匿名使用统计；除上方开关与你主动发送给模型、联网语音识别或微软 Edge 朗读服务的内容外，学习账本与白板存档均保存在本机。';
+
+  @override
+  String get eduPrivacyFootnote => '不收集匿名使用统计；除你主动发送给模型、联网语音识别或微软 Edge 朗读服务的内容外，学习账本与白板存档均保存在本机。';
 
   @override
   String get hubPrivacySharing => '分享';
@@ -26280,7 +26328,7 @@ class L10nZh extends L10n {
   String get shellWelcomeMessage => '把 DeepSeek 智能体\n装进口袋';
 
   @override
-  String get eduWelcomeTagline => '把防自欺学伴装进口袋';
+  String get eduWelcomeTagline => '把互动白板学伴装进口袋';
 
   @override
   String get shellGetStarted => '开始';
@@ -27749,6 +27797,54 @@ class L10nZh extends L10n {
 
   @override
   String get eduEdgeTtsOffline => '连不上微软 Edge 朗读接口，请检查网络；正式朗读时会自动回退到手机系统朗读';
+
+  @override
+  String get eduReadingVoiceSection => '朗读音色';
+
+  @override
+  String get eduEdgeTtsFooter => '免填 API Key、无需注册；依赖微软 Edge 朗读接口，需联网。断网或限流时自动回退到手机系统朗读。';
+
+  @override
+  String get eduVoiceDefault => '默认';
+
+  @override
+  String get eduVoiceSystemSubtitle => '使用本机自带朗读声音，离线可用';
+
+  @override
+  String get eduVoiceCustomSubtitle => '当前已配置的朗读声音';
+
+  @override
+  String get eduVoiceConfiguredOnline => '已配置的在线音色';
+
+  @override
+  String get eduEdgeVoiceXiaoxiaoName => '晓晓';
+
+  @override
+  String get eduEdgeVoiceXiaoxiaoDesc => '中文女声';
+
+  @override
+  String get eduEdgeVoiceYunxiName => '云希';
+
+  @override
+  String get eduEdgeVoiceYunxiDesc => '中文男声';
+
+  @override
+  String get eduEdgeVoiceXiaoyiName => '晓伊';
+
+  @override
+  String get eduEdgeVoiceXiaoyiDesc => '中文女声';
+
+  @override
+  String get eduEdgeVoiceYunjianName => '云健';
+
+  @override
+  String get eduEdgeVoiceYunjianDesc => '中文沉稳男声';
+
+  @override
+  String get eduEdgeVoiceAriaName => 'Aria';
+
+  @override
+  String get eduEdgeVoiceAriaDesc => '英语女声';
 
   @override
   String get speechVoiceTitle => '朗读的声音';
@@ -36010,6 +36106,9 @@ class L10nZh extends L10n {
 
   @override
   String get voiceModeAutoHint => '有 DeepSeek 账号或 API Key 时用 DeepSeek，否则用语音模型或系统识别';
+
+  @override
+  String get eduVoiceModeAutoHint => '优先使用高准确度语音识别，离线时自动回退到系统识别';
 
   @override
   String get voiceModeSystemHint => '使用手机设置中的识别服务';

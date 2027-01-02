@@ -4,6 +4,7 @@
   "voiceModeSystem": "System",
   "voiceModeEngine": "Voice model",
   "voiceModeAutoHint": "Uses DeepSeek when you’re signed in or have an API key, otherwise the voice model or the phone’s service",
+  "eduVoiceModeAutoHint": "Best available speech recognition; falls back to system offline",
   "voiceModeSystemHint": "Use the recognition service selected on this phone",
   "voiceModeEngineHint": "Recognizes speech with the engine’s voice model",
   "voiceRemoteHint": "Send recordings to the current remote host for recognition by its model or cloud service",

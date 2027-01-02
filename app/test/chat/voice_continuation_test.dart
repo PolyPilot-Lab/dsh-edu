@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:dsh_app/state/voice_settings.dart';
+import 'package:dsh_app/ui/chat/mention/mention_text_controller.dart';
 import 'package:dsh_app/ui/chat/voice/voice_bridge.dart';
 import 'package:dsh_app/ui/chat/voice/voice_controller.dart';
 import 'package:dsh_client/dsh_client.dart';
@@ -38,9 +39,17 @@ class _Carrier extends DshCarrier {
 class _Bridge extends FakeVoiceBridge {
   Completer<void>? cancelGate;
   Completer<Uint8List?>? stopGate;
-  PlatformException? recognizerError;
-  PlatformException? recorderError;
-  PlatformException? stopError;
+  Object? permissionError;
+  Object? recognizerError;
+  Object? recorderError;
+  Object? stopError;
+  @override
+  Future<VoicePermission> requestPermission() async {
+    final value = await super.requestPermission();
+    if (permissionError case final error?) throw error;
+    return value;
+  }
+
   @override
   Future<void> cancel() async {
     await super.cancel();
@@ -333,6 +342,51 @@ void main() {
     expect(rig.bridge.calls.where((s) => s.startsWith('recorder:')), hasLength(2));
   });
 
+  testWidgets('only the last bridge claimant can start after disposal and a slow cancel', (tester) async {
+    final bridge = _Bridge();
+    VoiceInputController controller() {
+      final input = TextEditingController();
+      addTearDown(input.dispose);
+      return VoiceInputController(input: input, bridge: bridge, client: () => null, observeLifecycle: false);
+    }
+
+    final first = controller();
+    final second = controller();
+    final last = controller();
+    addTearDown(second.dispose);
+    addTearDown(last.dispose);
+    await first.start();
+    final gate = bridge.cancelGate = Completer<void>();
+    first.dispose();
+    final waiting = second.start();
+    final takeover = last.start();
+    await tester.pump();
+    expect(bridge.calls, ['permission', 'recognizer', 'cancel']);
+    expect(second.active, isFalse);
+    expect(last.phase, VoicePhase.starting);
+    gate.complete();
+    await Future.wait([waiting, takeover]);
+    expect(bridge.calls, ['permission', 'recognizer', 'cancel', 'permission', 'recognizer']);
+    bridge.emit(const VoiceFinal('last'));
+    await tester.pump();
+    expect(second.input.text, isEmpty);
+    expect(last.input.text, 'last');
+  });
+
+  testWidgets('clearing provisional mention styling does not relinquish draft ownership', (tester) async {
+    final bridge = _Bridge();
+    final input = MentionTextController();
+    final voice = VoiceInputController(input: input, bridge: bridge, client: () => null, observeLifecycle: false);
+    addTearDown(input.dispose);
+    addTearDown(voice.dispose);
+    await voice.start();
+    bridge.emit(const VoicePartial('one'));
+    bridge.emit(const VoicePartial('two'));
+    bridge.emit(const VoiceFinal('three'));
+    await tester.pump();
+    expect(input.text, 'three');
+  });
+
   testWidgets('late mode load from a canceled attempt cannot change new explicit system routing', (tester) async {
     final oldMode = Completer<VoiceMode>();
     var choices = 0;
@@ -471,4 +525,82 @@ void main() {
       expect(rig.messages.last, '没有听清，再说一次');
     });
   }
+
+  testWidgets('cancel still finishes and releases lease when a draft listener throws', (tester) async {
+    final rig = _Rig();
+    rig.input.text = 'base';
+    await rig.voice.start();
+    rig.bridge.emit(const VoicePartial('spoken'));
+    await tester.pump();
+    expect(rig.input.text, 'base spoken');
+
+    rig.voice.onDraftChanged = (_) => throw StateError('host rebuild failed');
+    expect(() => rig.voice.cancel(), throwsStateError);
+    expect(rig.voice.phase, VoicePhase.idle);
+    expect(rig.voice.active, isFalse);
+
+    rig.bridge.emit(const VoiceFinal('late'));
+    await _flush(tester);
+    expect(rig.input.text, 'base');
+
+    // A replacement controller on the same bridge can claim cleanly without re-cancelling.
+    final nextInput = TextEditingController();
+    final nextVoice = VoiceInputController(
+      input: nextInput,
+      bridge: rig.bridge,
+      client: () => rig.host,
+      observeLifecycle: false,
+    );
+    addTearDown(() {
+      nextVoice.dispose();
+      nextInput.dispose();
+    });
+    final cancelsBefore = rig.bridge.calls.where((c) => c == 'cancel').length;
+    await nextVoice.start();
+    expect(nextVoice.phase, VoicePhase.listening);
+    expect(rig.bridge.calls.where((c) => c == 'cancel').length, cancelsBefore);
+    await nextVoice.cancel();
+  });
+
+  testWidgets('MissingPluginException across voice channel calls cleans up without wedging the lease', (tester) async {
+    final rig = _Rig();
+    rig.bridge.permissionError = MissingPluginException('dsh/voice');
+    await rig.voice.start();
+    expect(rig.voice.phase, VoicePhase.idle);
+    expect(rig.voice.active, isFalse);
+    expect(rig.messages, ['没能打开麦克风']);
+
+    // Lease is unwedged and recovers once the channel is available.
+    rig.messages.clear();
+    rig.bridge.permissionError = null;
+    rig.bridge.recognizerError = MissingPluginException('dsh/voice');
+    await rig.voice.start();
+    expect(rig.voice.phase, VoicePhase.idle);
+    expect(rig.messages, ['没能打开麦克风']);
+
+    rig.messages.clear();
+    rig.bridge.recognizerError = null;
+    await rig.voice.start();
+    expect(rig.voice.phase, VoicePhase.listening);
+    rig.bridge.stopError = MissingPluginException('dsh/voice');
+    await rig.voice.stop();
+    expect(rig.voice.phase, VoicePhase.idle);
+    expect(rig.messages, ['没能打开麦克风']);
+
+    // Recorder path also cleans up cleanly on MissingPluginException.
+    final engineRig = _Rig(mode: VoiceMode.engine);
+    engineRig.bridge.recorderError = MissingPluginException('dsh/voice');
+    await engineRig.voice.start();
+    expect(engineRig.voice.phase, VoicePhase.idle);
+    expect(engineRig.messages, ['没能打开麦克风']);
+
+    engineRig.messages.clear();
+    engineRig.bridge.recorderError = null;
+    await engineRig.voice.start();
+    expect(engineRig.voice.phase, VoicePhase.listening);
+    engineRig.bridge.stopError = MissingPluginException('dsh/voice');
+    await engineRig.voice.stop();
+    expect(engineRig.voice.phase, VoicePhase.idle);
+    expect(engineRig.messages, ['没能打开麦克风']);
+  });
 }

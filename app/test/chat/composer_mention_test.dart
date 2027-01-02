@@ -247,7 +247,7 @@ void main() {
       final skills = {...SkillBadgeLabels.all, 'swarm'};
       // Parsing ignores non-skill paths and mid-word slashes, recognizing concrete skills.
       final parsed = parseMessageMentions(
-        '/edu-practice 看 /usr/bin 和 https://a.com/dsh-edu 与 /edu-board /edu-source /swarm',
+        '/edu-practice 看 /usr/bin 和 https://a.com/dsh-edu 与 /edu-board /edu-source /edu-finals /swarm',
         skillLabels: skills,
       );
       expect(parseMessageMentions('/swarm'), isEmpty);
@@ -257,6 +257,7 @@ void main() {
           (MentionKind.skill, 'edu-practice'),
           (MentionKind.skill, 'edu-board'),
           (MentionKind.skill, 'edu-source'),
+          (MentionKind.skill, 'edu-finals'),
           (MentionKind.skill, 'swarm'),
         ],
       );

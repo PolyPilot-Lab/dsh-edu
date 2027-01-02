@@ -749,7 +749,7 @@ void main() {
       await tester.tap(find.text('打开资料导入'));
       await tester.pumpAndSettle();
 
-      await tester.tap(find.text('选择试卷或讲义'));
+      await tester.tap(find.text('选择文件'));
       await tester.pumpAndSettle();
 
       // Preview accurately shows original 20 pages vs 1 extracted text page + missing-page warning.
@@ -783,7 +783,7 @@ void main() {
       expect(tempDir.listSync(), isEmpty);
 
       // Launch masked practice -> only the cropped single-question PNG is returned and uploaded!
-      await tester.tap(find.text('隐藏答案练习'));
+      await tester.tap(find.text('开始试做'));
       await tester.pumpAndSettle();
 
       expect(intakeResult, isNotNull);
@@ -833,7 +833,7 @@ void main() {
 
       await tester.tap(find.text('桌面导入'));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('选择试卷或讲义'));
+      await tester.tap(find.text('选择文件'));
       await tester.pumpAndSettle();
 
       // Local fallback preview also preserves real 6-page scanned count.
@@ -987,7 +987,7 @@ void main() {
 
       await tester.tap(find.text('真实入口'));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('选择试卷或讲义'));
+      await tester.tap(find.text('选择文件'));
       await tester.pumpAndSettle();
 
       await tester.tap(find.byKey(const ValueKey('edu_intake_pick_pdf_page')));

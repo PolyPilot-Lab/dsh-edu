@@ -11780,6 +11780,36 @@ class L10nEn extends L10n {
       'Stored in memory only (cleared on restart; new captures overwrite old ones). Included only when you manually ask AI to diagnose or export a ZIP; clearing doesn’t remove exported files.';
 
   @override
+  String get eduBoardImageAltFallback => 'Whiteboard image';
+
+  @override
+  String get eduBoardImageMissing => 'Local image unavailable';
+
+  @override
+  String get eduBoardImageRefocusNew => 'Focus new area';
+
+  @override
+  String get eduBoardImageRefocus => 'Refocus';
+
+  @override
+  String get eduBoardImageLightboxTitleFallback => 'Image preview';
+
+  @override
+  String get eduBoardImageFocusHighlight => 'Focus highlight';
+
+  @override
+  String get eduBoardImageZoomOut => 'Zoom out';
+
+  @override
+  String get eduBoardImageZoomIn => 'Zoom in';
+
+  @override
+  String get eduBoardImageResetZoom => 'Reset zoom';
+
+  @override
+  String get eduBoardImageFullscreen => 'View fullscreen';
+
+  @override
   String eduSourceRevealOne(String number) {
     return 'Show answer to question $number';
   }
@@ -11790,21 +11820,24 @@ class L10nEn extends L10n {
   }
 
   @override
-  String get eduSourceOneNotice => 'Showing an answer marks only that question as viewed. The others stay hidden.';
+  String get eduSourceOneNotice => 'Showing an answer marks only that question as viewed. The rest stay hidden.';
+
+  @override
+  String get eduSourceAssistedNotice => 'Viewing counts as assisted.';
 
   @override
   String get eduSourceGroupNotice =>
-      'These answers could not be matched individually. Showing them marks every recognized question in this material as viewed.';
+      'These answers can\'t be split by question. Showing them marks all recognized questions in this material as viewed.';
 
   @override
   String get eduSourceFileNotice =>
-      'These answers could not be matched individually. Showing them marks this material as viewed.';
+      'These answers can\'t be split by question, so showing them counts this material as viewed.';
 
   @override
-  String get eduSourceSaved => 'Marked as viewed';
+  String get eduSourceSaved => 'Viewed';
 
   @override
-  String get eduSourceSaveFailed => 'Could not save your progress. The answer is still hidden. Try again.';
+  String get eduSourceSaveFailed => 'Couldn\'t save your progress, so the answer stays hidden. Try again.';
 
   @override
   String get eduSourceHide => 'Hide again';
@@ -16149,6 +16182,24 @@ class L10nEn extends L10n {
 
   @override
   String get hubPrivacy => 'Privacy and sharing';
+
+  @override
+  String get eduPrivacyTitle => 'Privacy';
+
+  @override
+  String get eduPrivacyEmptyTitle => 'Study data stays on this device';
+
+  @override
+  String get eduPrivacyEmptyMessage =>
+      'No anonymous usage telemetry is collected. Study records, boards, and keys stay on this device—only content you send to your model, online speech recognition, or Microsoft Edge narration leaves this device.';
+
+  @override
+  String get eduPrivacyFootnoteWithLog =>
+      'No anonymous usage telemetry is collected. Aside from the option above and content you send to your model, online speech recognition, or Microsoft Edge narration, study records and boards stay on this device.';
+
+  @override
+  String get eduPrivacyFootnote =>
+      'No anonymous usage telemetry is collected. Aside from content you send to your model, online speech recognition, or Microsoft Edge narration, study records and boards stay on this device.';
 
   @override
   String get hubPrivacySharing => 'Sharing';
@@ -27571,7 +27622,7 @@ class L10nEn extends L10n {
   String get shellWelcomeMessage => 'The DeepSeek agent,\nin your pocket';
 
   @override
-  String get eduWelcomeTagline => 'Your pocket study companion, built against self-deception';
+  String get eduWelcomeTagline => 'Your pocket interactive study companion';
 
   @override
   String get shellGetStarted => 'Start';
@@ -29147,6 +29198,55 @@ class L10nEn extends L10n {
   @override
   String get eduEdgeTtsOffline =>
       'Can\'t reach the Microsoft Edge read-aloud service. Check your network; read-aloud will fall back to your phone\'s system voice.';
+
+  @override
+  String get eduReadingVoiceSection => 'Reading voice';
+
+  @override
+  String get eduEdgeTtsFooter =>
+      'No API key or sign-up required; uses Microsoft Edge online narration and automatically falls back to your device voice when offline or rate-limited.';
+
+  @override
+  String get eduVoiceDefault => 'Default';
+
+  @override
+  String get eduVoiceSystemSubtitle => 'Offline voice built into this device';
+
+  @override
+  String get eduVoiceCustomSubtitle => 'Previously configured reading voice';
+
+  @override
+  String get eduVoiceConfiguredOnline => 'Configured online voice';
+
+  @override
+  String get eduEdgeVoiceXiaoxiaoName => 'Xiaoxiao';
+
+  @override
+  String get eduEdgeVoiceXiaoxiaoDesc => 'Chinese (Female)';
+
+  @override
+  String get eduEdgeVoiceYunxiName => 'Yunxi';
+
+  @override
+  String get eduEdgeVoiceYunxiDesc => 'Chinese (Male)';
+
+  @override
+  String get eduEdgeVoiceXiaoyiName => 'Xiaoyi';
+
+  @override
+  String get eduEdgeVoiceXiaoyiDesc => 'Chinese (Female)';
+
+  @override
+  String get eduEdgeVoiceYunjianName => 'Yunjian';
+
+  @override
+  String get eduEdgeVoiceYunjianDesc => 'Chinese (Calm Male)';
+
+  @override
+  String get eduEdgeVoiceAriaName => 'Aria';
+
+  @override
+  String get eduEdgeVoiceAriaDesc => 'English (Female)';
 
   @override
   String get speechVoiceTitle => 'Reading voice';
@@ -37819,6 +37919,9 @@ class L10nEn extends L10n {
   @override
   String get voiceModeAutoHint =>
       'Uses DeepSeek when you’re signed in or have an API key, otherwise the voice model or the phone’s service';
+
+  @override
+  String get eduVoiceModeAutoHint => 'Best available speech recognition; falls back to system offline';
 
   @override
   String get voiceModeSystemHint => 'Use the recognition service selected on this phone';

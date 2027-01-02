@@ -559,6 +559,14 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('高数习题.txt'), findsOneWidget);
       expect(find.text('白板讲解'), findsOneWidget);
+
+      // A keyboard resize must preserve the dropped file and keep the dialog above the keyboard.
+      tester.view.viewInsets = const FakeViewPadding(bottom: 300);
+      await tester.pumpAndSettle();
+      expect(tester.getRect(find.byType(EduMaterialIntakeSheet)).bottom, lessThanOrEqualTo(768 - 300));
+      expect(find.text('高数习题.txt'), findsOneWidget);
+      tester.view.resetViewInsets();
+      await tester.pumpAndSettle();
       await tester.tap(find.byTooltip('关闭'));
       await tester.pumpAndSettle();
 

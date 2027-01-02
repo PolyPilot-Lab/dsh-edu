@@ -182,8 +182,8 @@ void main() {
       expect(
         face,
         paints
-          ..path(color: theme.shadows.first.color)
-          ..path(color: theme.shadows.last.color)
+          ..rrect(color: theme.shadows.first.color)
+          ..rrect(color: theme.shadows.last.color)
           ..path(
             includes: [const Offset(22, 4), Offset(width / 2, 4), Offset(width - 22, 4)],
             excludes: [Offset.zero, Offset(width / 2, 12)],
@@ -348,8 +348,8 @@ void main() {
     expect(
       face,
       paints
-        ..path(color: chrome.shadows.first.color)
-        ..path(color: chrome.shadows.last.color)
+        ..rrect(color: chrome.shadows.first.color)
+        ..rrect(color: chrome.shadows.last.color)
         ..path(color: chrome.fallbackFill),
     );
     blur.value = true;

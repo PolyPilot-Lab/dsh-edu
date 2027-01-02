@@ -57,6 +57,7 @@ class ChatChrome extends StatelessWidget {
     required this.edges,
     required this.veiled,
     required this.aside,
+    this.reserveHeader = false,
     required this.body,
     this.pluginOverlay = const SizedBox.shrink(),
     required this.header,
@@ -75,6 +76,10 @@ class ChatChrome extends StatelessWidget {
 
   /// A phone on its side is typing ([typingOf]): the header steps aside.
   final bool aside;
+
+  /// A sprint bar can wrap onto several lines. Reserve its measured height
+  /// with the rest of the header, even on phones.
+  final bool reserveHeader;
 
   final Widget body;
 
@@ -111,7 +116,7 @@ class ChatChrome extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return CustomMultiChildLayout(
-      delegate: ChatLayout(edges.veilHeight, desktop: isDesktop && !aside),
+      delegate: ChatLayout(edges.veilHeight, desktop: (isDesktop || reserveHeader) && !aside),
       children: [
         LayoutId(id: _Slot.body, child: RepaintBoundary(child: body)),
         LayoutId(id: _Slot.pluginOverlay, child: pluginOverlay),
@@ -465,8 +470,7 @@ class ChatLayout extends MultiChildLayoutDelegate {
   /// 布局之后才画,这一帧就按新高度画。
   final ValueNotifier<double> veilHeight;
 
-  /// Desktop separates [_Slot.body] cleanly beneath [_Slot.header] so scrolled
-  /// message text and footnotes never bleed behind the top-bar glass pills.
+  /// The desktop layout also accommodates variable-height headers on phones.
   final bool desktop;
 
   @override

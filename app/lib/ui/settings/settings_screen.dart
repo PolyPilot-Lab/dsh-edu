@@ -339,13 +339,14 @@ class SettingsScreen extends ConsumerWidget {
               icon: AppIcons.privacy,
               tint: SettingsHues.general,
               spot: SettingsIndex.entry(SettingsPageId.privacy),
+              title: edu ? l10n.eduPrivacyTitle : null,
               onTap: () => _push(context, const PrivacyPage()),
             ),
           ],
         ),
-        if (!edu || !desktop)
+        if (!edu)
           SettingsSection(
-            title: edu ? '本地学伴引擎' : l10n.hubGroupHosts,
+            title: l10n.hubGroupHosts,
             children: [
               if (!desktop)
                 SettingsTile(
@@ -355,22 +356,20 @@ class SettingsScreen extends ConsumerWidget {
                   value: StatusChip(tone: engine.tone, label: engine.label),
                   onTap: () => _push(context, const EngineScreen()),
                 ),
-              if (!edu) ...[
-                SettingsTile(
-                  icon: AppIcons.remoteHosts,
-                  tint: SettingsHues.hosts,
-                  spot: SettingsIndex.entry(SettingsPageId.remote),
-                  value: ssh == 0 ? null : Text(l10n.hubValueHosts(ssh)),
-                  onTap: () => _push(context, const RemoteScreen()),
-                ),
-                SettingsTile(
-                  icon: AppIcons.configure,
-                  tint: SettingsHues.hosts,
-                  spot: SettingsIndex.entry(SettingsPageId.engineParams),
-                  value: Text(hostName),
-                  onTap: () => _push(context, const EngineSettingsHubPage()),
-                ),
-              ],
+              SettingsTile(
+                icon: AppIcons.remoteHosts,
+                tint: SettingsHues.hosts,
+                spot: SettingsIndex.entry(SettingsPageId.remote),
+                value: ssh == 0 ? null : Text(l10n.hubValueHosts(ssh)),
+                onTap: () => _push(context, const RemoteScreen()),
+              ),
+              SettingsTile(
+                icon: AppIcons.configure,
+                tint: SettingsHues.hosts,
+                spot: SettingsIndex.entry(SettingsPageId.engineParams),
+                value: Text(hostName),
+                onTap: () => _push(context, const EngineSettingsHubPage()),
+              ),
             ],
           ),
         SettingsSection(
@@ -573,13 +572,13 @@ class _SettingsOverviewState extends ConsumerState<SettingsOverview> {
             ? l10n.hubSettingsHostSemantics(title, hostLink)
             : l10n.hubSettingsAccountSemantics(title, subtitle),
         onTap: () => _push(hostLink != null ? const RemoteScreen() : const AccountPage()),
-        footer: isDesktop
+        footer: isDesktop || edu
             ? null
             : OverviewFooter(
                 tone: engine.tone,
-                text: [l10n.hubSettingsEngine, engine.label, if (!edu && dsh != null) 'DSH $dsh'].join(' · '),
+                text: [l10n.hubSettingsEngine, engine.label, if (dsh != null) 'DSH $dsh'].join(' · '),
               ),
-        onFooterTap: isDesktop ? null : () => _push(const EngineScreen()),
+        onFooterTap: isDesktop || edu ? null : () => _push(const EngineScreen()),
       ),
     );
   }

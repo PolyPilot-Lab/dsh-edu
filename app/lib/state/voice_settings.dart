@@ -11,6 +11,14 @@ import 'hosts_state.dart';
 /// uses DeepSeek's when someone can pay for it, else as before.
 enum VoiceMode { auto, deepseek, system, engine, cloud }
 
+/// Student-facing recognition modes in EDU edition: Automatic vs System.
+const eduVoiceModes = <VoiceMode>[VoiceMode.auto, VoiceMode.system];
+
+/// [mode] as it works in DSH-EDU (local device): legacy Pro/Dev backends
+/// (`cloud`, `deepseek`, `engine`) normalize to [VoiceMode.auto] while
+/// preserving explicit [VoiceMode.system].
+VoiceMode voiceModeInEdu(VoiceMode mode) => mode == VoiceMode.system ? VoiceMode.system : VoiceMode.auto;
+
 /// [mode] as it works on HarmonyOS's own engine, which has no voice model: one
 /// chosen for a remote host's recognizer is automatic here.
 VoiceMode voiceModeOnHarmonyLocal(VoiceMode mode) => mode == VoiceMode.engine ? VoiceMode.auto : mode;

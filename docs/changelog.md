@@ -98,69 +98,199 @@ Hiding ink leaves the original strokes intact. Markdown summarizes visible annot
 
 ## 0.6.0-alpha · 2027-01-02
 
+**历史预发布版 · Earlier prerelease**
+
+[English](https://github.com/PolyPilot-Lab/dsh-edu/releases/tag/v0.6.0-alpha#user-content-release-06-english) · [Android APK](https://github.com/PolyPilot-Lab/dsh-edu/releases/download/v0.6.0-alpha/DSH-EDU-0.6.0-alpha-android-arm64.apk) · [macOS ZIP](https://github.com/PolyPilot-Lab/dsh-edu/releases/download/v0.6.0-alpha/DSH-EDU-0.6.0-alpha-macos-arm64.zip) · [SHA-256](https://github.com/PolyPilot-Lab/dsh-edu/releases/download/v0.6.0-alpha/SHA256SUMS.txt) · [全部版本 / All releases](https://github.com/PolyPilot-Lab/dsh-edu/releases)
+
 ### 中文
 
-**公开预发布版。** 已安装 v0.5.0-alpha 的用户请先备份重要学习记录，再手动下载对应安装包。教育版不会自动提醒、下载或安装更新。请保留原有应用和数据，遇到签名不匹配时不要先卸载。
+DSH-EDU v0.6.0-alpha 把**选题、试做和追问**连在了一起。你可以从一份 PDF 里截出一道题，也可以从 AI 回复里选出一句推导，交给白板分步讲解。讲到不懂的地方，就在原来的白板上圈出来问。
 
-#### 这次可以试试
+#### 一份 20 页的试卷，只练第 3 页的那道题
 
-- 首次使用时，先在引导里试写白板，再选择讲解风格和语音偏好。已完成设置的用户可直接回到书桌。
-- 书架可切换列表和网格，支持一次导入多份资料、给科目改名和归档。误删资料可在 5 秒内撤销。
-- 题图可先旋转再裁剪。Android 支持从 PDF 选一页，只截取其中一道题。在 macOS 上可先截屏再导入。
-- 本次练习或讲解可以选「零基础」「懂概念」或「考前速通」，不影响原有的答案遮挡。
-- 选中 AI 回复中的一段文字即可追问或发起白板讲解。在板上圈选内容追问时，可留在当前板面。
-- 白板可随时切换「连着讲」和「一步一停」。公式写完后保留手写样式，语音提供时间信息时，板书会跟随播放进度。
+1. **选中题目。** 在 Android 上导入 PDF，点「按页截图裁题」，选第 3 页。框出题干和配图，点「应用裁剪」，只把裁好的单题图送入练习。macOS 用户可先截屏，再从「拍照/选图」导入。题图方向不对时可以先旋转再裁剪。
+2. **决定怎么讲。** 在「本课节奏」里选「零基础」「懂概念」或「考前速通」，分别从直觉、例题或易错点切入。选择只对本次练习或讲解生效。
+3. **先独立做一遍。** 点「遮答案先试做」。无论选择哪种讲解节奏，答案都会按原有规则遮挡。
 
-#### 下载与限制
+#### 为什么切线方程里是 −1？
 
-- **Android** 适用于 Android 8.0 及以上的 arm64-v8a 设备。构建号 `101020619`，沿用上一预发布版的 Android Debug 签名，仅供侧载测试。已核对签名及旧数据读写，本次未在 Android 真机上实测覆盖安装。
-- **macOS** 适用于 Apple Silicon，解压 ZIP 后使用。本地 ad-hoc 签名，未经 Apple 公证，系统可能阻止首次打开。
-- 下载后请对照 `SHA256SUMS.txt` 校验。AI 讲解和批改需联网，所选模型服务会收到你发送的内容，可能产生费用。请勿发送敏感资料。
+![白板左栏展示切线斜率与方程，右栏用六个矩形估算定积分。](https://raw.githubusercontent.com/PolyPilot-Lab/dsh-edu/ef5d8529fc32592bb63f3fc09a593e1e482de179/docs/assets/edu-board-showcase-light.png)
+
+*左栏中，曲线 y = x² 在点 (1, 1) 处的切线斜率是 2。把切点代入 y = 2x + b，就能得到 b = −1。*
+
+- **从一句话开始。** 在 AI 回复里选中 `y = 2x − 1`，点「追问此处」或「白板精讲」。选段会作为引用带入草稿，已经输入的内容会保留。补上你的问题，确认后再发送。
+- **给自己留出推导时间。** 将「连着讲」切换为「一步一停」。每一步结束后，先自己算一遍，再点「继续下一段」。下一次打开白板时，仍会沿用这个播放设置。
+- **留在当前白板追问。** 圈住公式所在的步骤，点「追问」，输入「为什么截距是 −1？」再点「开讲」。也可以留空，让它直接讲解选中的内容。
+
+公式写完后会保留手写样式。语音服务提供时间信息时，板书会跟随讲解进度展开。
+
+#### 第一次使用与日常整理
+
+- **新手引导**　先试写白板，再选择讲解风格和语音偏好。已完成设置的用户可以直接回到书桌。
+- **科目书架**　可切换列表和网格，一次把多份资料导入同一科目。支持重命名、归档和恢复科目。误删资料后有 **5 秒**可以点「撤销」。
+
+#### 下载与升级
+
+> 这是历史预发布版，已安装后续版本的用户无需降级。教育版不会自动提醒、下载或安装更新。请先备份重要学习记录，手动下载后对照 `SHA256SUMS.txt` 校验。签名不匹配时请保留原应用和数据。
+
+- **Android 8.0+ · arm64-v8a**　构建号 `101020619`，沿用 v0.5.0-alpha 的 Android Debug 签名，仅供侧载测试。
+- **macOS · Apple Silicon**　下载 ZIP 并解压。应用采用本地 ad-hoc 签名，未经 Apple 公证，首次启动可能受限。
+
+**验证范围**　已核对 Android 签名与上版一致，并验证旧数据读写。当时未在 Android 真机上实测覆盖安装。20 页 PDF 示例来自自动化测试，使用模拟页面验证裁题后的提交内容。
+
+**隐私与费用**　AI 讲解和批改会将你提交的内容发送给所选模型服务商，可能产生费用。请勿提交敏感信息。
+
+[查看 v0.5.0-alpha 至 v0.6.0-alpha 的全部变更](https://github.com/PolyPilot-Lab/dsh-edu/compare/v0.5.0-alpha...v0.6.0-alpha)
 
 ### English
 
-**Public prerelease.** Back up important study records and download the package for your platform manually. The education edition does not prompt for, download, or install updates automatically. If Android reports a signature mismatch, keep your existing app and data in place.
+DSH-EDU v0.6.0-alpha lets you **start with a single question, try it independently and ask about one step**. Crop a problem from a PDF or select a line from an AI reply for a whiteboard walkthrough. Circle the part that needs a closer look and continue on the same board.
 
-- Try the whiteboard during setup and choose teaching and voice preferences. Returning users who completed setup can go straight to their desk.
-- Switch between list and grid views, import several files into a subject, and rename or archive subjects. Undo material deletion within five seconds.
-- Rotate and crop question images. On Android, select a PDF page and crop a single question. On macOS, import a screenshot instead.
-- Choose a one-off pace for a beginner lesson, worked examples, or exam review. Answer masking stays in place.
-- Select text in an AI reply to ask a follow-up or start a board lesson. Ask about a circled area without leaving the board.
-- Play continuously or pause after each step. Formulas keep their handwritten appearance, and the board follows narration when timing data is available.
+#### Work on one problem from page 3 of a 20-page paper
 
-**Android 8+ arm64-v8a** uses the same Android Debug signing certificate as the previous prerelease, for sideload testing only. Build `101020619`. Signing continuity and saved data were checked. An in-place upgrade on a physical Android device was not tested this time. **macOS for Apple Silicon** is ad-hoc signed and not notarized. Gatekeeper may block the first launch.
+1. **Select the problem.** On Android, import the PDF, open the page picker and select page 3. Frame the problem and its diagram, then apply the crop. Only the cropped image goes into this exercise. On macOS, take a screenshot and import it as an image. You can rotate a sideways image before cropping.
+2. **Choose the starting point.** Ask for an intuitive introduction, worked examples or a fast review of common exam mistakes. This choice applies only to the current exercise or explanation.
+3. **Try it first.** Start practice with answers hidden. Your choice of teaching level leaves the answer mask in place.
 
-Verify downloads with `SHA256SUMS.txt`. AI tutoring and grading send submitted content to the selected provider and may incur charges. Avoid sensitive data.
+#### Where does the −1 in the tangent equation come from?
+
+[View the calculus whiteboard](https://raw.githubusercontent.com/PolyPilot-Lab/dsh-edu/ef5d8529fc32592bb63f3fc09a593e1e482de179/docs/assets/edu-board-showcase-light.png). On the left, the tangent to y = x² at (1, 1) has slope 2. Substituting the point into y = 2x + b gives b = −1.
+
+- **Start from one line.** Select `y = 2x − 1` in an AI reply and choose a follow-up or a whiteboard explanation. The selection becomes a quote without replacing your draft. Add your question and send when ready.
+- **Pause after each step.** Switch from continuous playback to step-by-step mode. Work through the calculation, then continue. The next board will remember this playback preference.
+- **Ask on the board.** Circle the step containing the equation, choose the follow-up action and ask “Why is the intercept −1?” Start the explanation, or leave the question blank to hear the selected step explained.
+
+Formulas retain their handwritten appearance after the final stroke. When the speech service provides timing data, the board follows the narration.
+
+#### Getting started and organizing materials
+
+- **Onboarding** — Try writing on the board, then choose teaching and voice preferences. Returning users who completed setup can go straight to their desk.
+- **Bookshelf** — Switch between list and grid views, import several files into one subject, and rename, archive or restore subjects. If you delete a file by mistake, you have **five seconds** to undo the deletion.
+
+#### Installation and upgrade
+
+> This is an earlier prerelease. Keep your newer version if you already have one. The education edition does not prompt for updates or automatically download or install them. Back up important records and check the download against `SHA256SUMS.txt`. If signatures differ, keep the existing app and its data in place.
+
+- **Android 8.0+ · arm64-v8a** — Build `101020619` uses the same Android Debug certificate as v0.5.0-alpha. For sideload testing only.
+- **macOS · Apple Silicon** — Unzip the download. The app is ad-hoc signed and has not been notarized by Apple. Gatekeeper may block the first launch.
+
+**Test coverage** — We checked Android signing continuity and read and write access to existing records. This release was not tested as an in-place upgrade on a physical Android device. The 20-page example comes from an automated test with simulated pages that checks which file is submitted after cropping.
+
+**Privacy and costs** — AI tutoring and grading send submitted content to your chosen model provider and may incur charges. Avoid submitting sensitive information.
+
+[Full changelog from v0.5.0-alpha to v0.6.0-alpha](https://github.com/PolyPilot-Lab/dsh-edu/compare/v0.5.0-alpha...v0.6.0-alpha)
 
 ## 0.5.0-alpha · 2027-01-01
 
+**历史预发布版 · Earlier prerelease**
+
+[English](https://github.com/PolyPilot-Lab/dsh-edu/releases/tag/v0.5.0-alpha#user-content-release-05-english) · [Android APK](https://github.com/PolyPilot-Lab/dsh-edu/releases/download/v0.5.0-alpha/DSH-EDU-0.5.0-alpha-android-arm64.apk) · [macOS ZIP](https://github.com/PolyPilot-Lab/dsh-edu/releases/download/v0.5.0-alpha/DSH-EDU-0.5.0-alpha-macos-arm64.zip) · [SHA-256](https://github.com/PolyPilot-Lab/dsh-edu/releases/download/v0.5.0-alpha/SHA256SUMS.txt) · [全部版本 / All releases](https://github.com/PolyPilot-Lab/dsh-edu/releases)
+
 ### 中文
 
-欢迎来到 **DSH-EDU `0.5.0-alpha`**！本次更新围绕**白板手写质感、声画同步节奏与全场景动效打磨**全面升级，带来与 PolyPilot 一致的开源手写字体、实时逐行落笔书写、转角保真笔迹引擎、智能超椭圆套索圈问、语音门控时间轴断点续讲与平板多指/手写笔快捷手势。
+DSH-EDU v0.5.0-alpha 让你在一份试卷上**逐题核对答案**，在同一块白板上**重播讲解、保留自己的演算**。这一版也修复了书架读取失败时继续导入可能覆盖原有资料的问题。
 
-#### 新功能与体验升级
+#### 做到第 2 题，只看第 2 题的答案
 
-- **内置手写字体与标题荧光笔刷（SIL OFL 1.1）**：随包集成 **LXGW WenKai（霞鹜文楷 Medium 子集）** 与 **Caveat（Medium / Bold）** 静态手写字体，全面覆盖白板栏标题、步骤正文、便签、推导批注与公式内中文回退，同时保持顶底工具栏与聊天区清爽无衬线；步骤标题配备同步扫过的手绘荧光笔底色（黑板模式自动收窄为底部细高光条）。
-- **实时逐行手写揭露与矢量公式平滑接力**：新增 `EduBoardHandwriteReveal` 阶梯逐行/单行公式揭露与随行倾斜笔尖（白板马克笔 / 黑板粉笔与粉尘点），支持 ±4dp 防裁切余量与 0.92→1.0 矢量笔顺公式到原生 `Math.tex` 的平滑过渡。
-- **转角保真自由笔迹与 O(1) 渲染管线**：自由手写升级为转角保真二次贝塞尔拟合与斜接限幅笔锋轮廓（手写 `4`、`7`、`z`、`=` 锐利不发糊），并通过共享 `EduInkStrokeRenderer`（`Expando` O(1) 路径缓存）统一画布、演算纸与 Ink-to-Vision 批改截图；新增黑板干粉笔肌理与 140ms 橡皮擦除笔迹消散动效。
-- **宽屏多列镜头跟随与弹性缩放**：宽屏（≥820dp）自动收紧列距（36dp），跨列推进改用 `EduBoardCamera.followRect` 保留前一列视野避免跳至空白区，配合距离自适应 `cubic-bezier(0.22, 1, 0.36, 1)` 滑行、触控即时打断与双指过界橡皮筋弹簧回弹。
-- **智能套索超椭圆收紧与局部圈问**：套索工具可区分点按、下划线与闭合圈选，精准命中公式/实验/标题/正文子区域，并在 320ms 内将手绘圈平滑收紧为 48 点手绘超椭圆环。
-- **语音门控讲解时间轴与 LIFO 断点续讲**：接入 `EduBoardPlayer` 语音门控引擎（等待 TTS 开声或 1500ms 静音兜底后落笔，支持 `WordBoundary` 词级批注提前触发），在圈问或语音插话打断时自动压栈保存精确进度并在回答后一键从断点续讲，不重复触发已播批注。
-- **平板多指与手写笔快捷手势**：新增纯手势识别器 `EduBoardGestureTracker`，支持双指轻点撤销、三指轻点重做、手写笔双击切换橡皮擦/画笔，严格防掌触且与双指缩放互不冲突；全场景动效统一遵守系统「减少动画」无障碍设置。
+一张自测卷上有三道题。解完 `x + 7 = 19` 后，点「查看第 2 题答案」，对照解析检查自己的步骤。等式两边同时减去 7，得到 `x = 12`。第 1、3 题的答案仍然遮挡，留给你独立完成。
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/PolyPilot-Lab/dsh-edu/c183efe5cad6d5f9aac039dfebe5bc7589a1b80f/docs/assets/edu-question-reveal.png" alt="第 2 题已展开答案，第 1、3 题仍遮挡" width="260">
+  <img src="https://raw.githubusercontent.com/PolyPilot-Lab/dsh-edu/c183efe5cad6d5f9aac039dfebe5bc7589a1b80f/docs/assets/edu-reading-notice.png" alt="PDF 第 2 页未提取到文字，请核对原件" width="260">
+</p>
+
+*左图只展开了第 2 题。右图标明 PDF 第 2 页未提取到文字，方便回到原件核对。*
+
+- **逐题记录。** 点「重新遮挡」可以再做一遍，题目仍标记为已看。如果原件中的答案无法按题拆分，应用会先说明查看操作会影响哪些题目。
+- **核对原件。** 原页视图会标出未提取到文字的页码。应用也改进了对同名试卷和重复题号的区分。
+- **导出时保留遮挡。** 修复隐藏的参考答案可能出现在 Markdown 导出文件中的问题。
+
+#### 板书可以重播，自己的推导可以接着写
+
+在「我的演算纸」上试着写出解法，再点「重播板书」。当前步骤的板书和教师批注会重新播放，你写下的笔迹仍在，还能撤销上一笔。后续提示发生变化时，未修改步骤的演算和撤销记录也会保留。
+
+- **按自己的速度跟写。** 板书逐行展开，书写速度可在界面设置中调整。等待语音时暂停讲解，白板会显示当前步骤提示。分屏调整宽度后仍能展开讲解栏。
+- **边算边验证。** 在切线实验中拖动曲线上的点，观察斜率和切线方程如何一起变化。白板卡片也支持积分、向量实验和闭卷复测。
+
+#### 书架与学习记录保护
+
+- 若书架暂时无法读取，应用会暂停导入并提示重试，避免把原有书架当成空书架写入。**此修复无法找回已经被覆盖的资料。**
+- 示例白板与正式学习归档分开保存。即使归档已满，打开示例也不会移除已保存的课程。
+- 修复切换会话或主机时加载错误附件和白板记录的问题。闭卷复测也改进了对受助记录和变式题的判定。
+- 修复缩放后笔迹错位、擦除与撤销冲突，以及语音订正后旧解法覆盖新解法的问题。
+
+#### 版本范围与已知限制
+
+- 实数方程校验改进了对定义域、分支和极小系数的处理。部分多变量表达式仍需手动核对。网络较慢时，最后一步的语音可能在板书结束后才开始。
+- 本版尚未开放新手引导、算法、物理与电路、化学和动态几何实验。方程拖动、推导板、公式键盘、证明图、图形规整和纸张纹理尚未作为完整工具提供。
+- FSRS 记忆雷达、三分钟微复测、费曼反向讲解、专注计时与环境音、知识搜索面板、速记表和 Anki 导出也未在本版开放。
+
+#### 下载与升级
+
+> 这是历史预发布版。项目在 v2.1.0 之后重置了版本号，v0.5.0-alpha 的构建时间更晚。已安装后续版本的用户无需降级。安装前请备份重要学习记录，下载后对照 `SHA256SUMS.txt` 校验。签名不匹配时请保留原应用和数据。
+
+- **Android 8.0+ · arm64-v8a**　构建号 `101012358`，使用 Android Debug 签名，仅供侧载测试。
+- **macOS · Apple Silicon**　解压 ZIP 后使用。应用采用本地 ad-hoc 签名，未经 Apple 公证，首次启动可能受限。未提供 Intel 安装包。
+
+**验证范围**　在 Android 14 的荣耀 MagicPad 上从测试构建 `101011908` 覆盖安装，核对了导入后冷启动时的新旧资料、重播后的笔迹与撤销、分屏和书写速度设置。此次真机验证未覆盖从 v2.1.0 直接升级。
+
+**隐私与费用**　AI 讲解、批改与变式出题需联网。所选模型服务商会收到你提交的内容，可能产生费用。请勿提交敏感信息。
 
 ### English
 
-Welcome to **DSH-EDU `0.5.0-alpha`**! This release upgrades the **interactive whiteboard handwriting feel, voice-synchronized pacing, and 120fps motion choreography**, bringing PolyPilot-parity open-source handwriting fonts, live line-by-line handwriting reveal, corner-preserving ink rendering, smart superellipse circle-to-ask lasso, voice-gated timeline checkpoints, and tablet multi-finger/stylus editing shortcuts.
+DSH-EDU v0.5.0-alpha lets you **check one answer at a time** and **replay a whiteboard explanation without losing your own work**. It also fixes an import issue that could overwrite saved materials when the bookshelf failed to load.
 
-#### New Features & Improvements
+#### Check question 2 without revealing questions 1 and 3
 
-- **Bundled Handwriting Fonts & Title Highlighter Brush (SIL OFL 1.1):** Ships static **LXGW WenKai (Medium subset)** and **Caveat (Medium / Bold)** fonts for board headers, step prose, sticky notes, derivation callouts, and CJK fallback inside formulas, while keeping toolbars and chat in crisp system sans. Step titles render over a synchronized hand-drawn highlighter brush wash (`EduBoardTitleBrush`, tuned to a slim bottom-third highlight on dark chalkboards).
-- **Live Line-by-Line Handwriting Reveal & Smooth Formula Handoff:** Wires `EduBoardHandwriteReveal` with ±4dp descender/italic overhang bleed and a tracking angled marker/chalk nib, plus a smooth `0.92 -> 1.0` crossfade from stroke-order vector formulas into crisp native `Math.tex`.
-- **Corner-Preserving Freehand Ink & O(1) Shared Renderer:** Upgrades `edu_board_ink.dart` with corner-preserving quadratic Bezier cutoffs and miter-clamped tapered outlines (keeping crisp corners on `4`, `7`, `z`, `=`) via a shared `EduInkStrokeRenderer` (`Expando` O(1) path cache across main canvas, inline scratchpad, and VLM ink snapshots), chalkboard dry-grain texture, and 140ms erased-stroke ghost dissolve feedback.
-- **Wide-Screen Multi-Column `followRect` & Elastic Pinch Settle:** Tightens wide-viewport (`>= 820dp`) column gaps to 36dp and frames prior columns alongside new columns via `EduBoardCamera.followRect` with distance-adaptive `cubic-bezier(0.22, 1, 0.36, 1)` glides, instant touch interrupt, and rubber-band pinch spring settle.
-- **Smart Superellipse Circle-to-Ask Lasso:** Recognizes taps, underlines, and closed loops against measured sub-regions (`title` / `formula` / `body` / `lab`), tightening freehand strokes over 320ms into a 48-point hand-drawn superellipse ring.
-- **Voice-Gated Lecture Player & LIFO Checkpoint Resume:** Integrates `EduBoardPlayer` for voice-gated step writing (1500ms silent fallback + `WordBoundary` cue scheduling) and LIFO interrupt checkpoints so circle-to-ask or voice questions pause cleanly and resume at exact writing progress without repeating cues.
-- **Tablet Multi-Finger & Stylus Shortcuts + Reduced-Motion Discipline:** Wires `EduBoardGestureTracker` for 2-finger tap undo, 3-finger tap redo, and stylus double-tap eraser toggle with palm rejection, pinch mutual exclusion, HUD micro-feedback toasts, and full `AppMotion.reduced` compliance across all transitions.
+After solving `x + 7 = 19`, reveal the answer to question 2 to check that `x = 12` and see why subtracting 7 works. The answers to questions 1 and 3 stay hidden.
+
+[See the single-question reveal](https://raw.githubusercontent.com/PolyPilot-Lab/dsh-edu/c183efe5cad6d5f9aac039dfebe5bc7589a1b80f/docs/assets/edu-question-reveal.png) · [See the PDF extraction warning](https://raw.githubusercontent.com/PolyPilot-Lab/dsh-edu/c183efe5cad6d5f9aac039dfebe5bc7589a1b80f/docs/assets/edu-reading-notice.png)
+
+- **Track what you have seen.** Hiding the answer again lets you retry the question while preserving its viewed status. If the app cannot separate the answers, it explains which questions will be marked as viewed before you proceed.
+- **Check the source.** When a page yields no text, the viewer flags it for review against the original. The app also distinguishes papers with identical filenames and questions with repeated numbers more reliably.
+- **Keep answers hidden in exports.** This release fixes a bug that could expose hidden answers in Markdown files.
+
+#### Replay a step and keep writing
+
+Try a solution on the scratchpad, then replay the current step. The board redraws the explanation and annotations while your handwriting stays in place. You can still undo your last stroke. Revising a later hint preserves scratch work and undo history on unchanged steps.
+
+- **Follow at your own pace.** The board writes one line at a time. Adjust the writing speed in interface settings. Pausing while narration loads displays the current step, and you can still expand the controls after resizing split view.
+- **Test a calculation.** Drag a point on the curve in the tangent experiment to see the slope and equation change together. Board cards also support integral and vector activities and closed-book retests.
+
+#### Protecting saved lessons
+
+- If the bookshelf cannot be read, the app stops the import and asks you to retry. This prevents a failed read from being treated as an empty shelf. **The fix cannot recover overwritten materials.**
+- Sample boards no longer displace saved lessons, even when the archive is full.
+- Fixed a mix-up that could load attachments or boards from a different session or host. Closed-book retests now account more accurately for help received and variations on a question.
+- Fixed ink shifting after zooming, eraser actions conflicting with undo, and a previous solution replacing a voice correction.
+
+#### Availability and known limitations
+
+- Real-equation checks now handle domain restrictions, branches and very small coefficients more carefully. Some multivariable expressions still require manual review. On slow connections, narration for the last step may start late.
+- This build predates onboarding and the algorithm, physics and circuit, chemistry and dynamic geometry labs. Draggable equations, the derivation board, formula keyboard, proof graphs, shape recognition and paper textures are not available as complete tools.
+- The FSRS memory radar, three-minute retest queue, Feynman teach-back, focus timer, ambient audio, knowledge search palette, quick-reference sheets and Anki export are unavailable in this build.
+
+#### Installation and upgrade
+
+> This is an earlier prerelease. The project reset its numbering after v2.1.0, so v0.5.0-alpha was built later. Keep your newer version if you already have one. Back up study records and verify downloads against `SHA256SUMS.txt`. If signatures differ, keep the existing app and its data in place.
+
+- **Android 8.0+ · arm64-v8a** — Build `101012358` uses an Android Debug signature for sideload testing only.
+- **macOS · Apple Silicon** — Unzip the download. The app is ad-hoc signed and has not been notarized by Apple. Gatekeeper may block the first launch. There is no Intel build.
+
+**Test coverage** — On an Honor MagicPad running Android 14, we upgraded from test build `101011908` and checked old and new materials after a cold start, handwriting and undo after replay, split view and saved writing speed. This device test did not cover a direct upgrade from v2.1.0.
+
+**Privacy and costs** — AI tutoring, grading and question generation send submitted content to your chosen model provider and may incur charges. Avoid submitting sensitive information.
+
+#### SHA-256
+
+```text
+dd241e9a1880622e3f827bef4f0989b1ff1561490a76a4504dd58c262723749c  DSH-EDU-0.5.0-alpha-android-arm64.apk
+202b0fadf692178477c1aa2a51498b0d4e991a83401e72502d3c7c643f1390f1  DSH-EDU-0.5.0-alpha-macos-arm64.zip
+```
+
+[Source c183efe5cad6d5f9aac039dfebe5bc7589a1b80f](https://github.com/PolyPilot-Lab/dsh-edu/tree/c183efe5cad6d5f9aac039dfebe5bc7589a1b80f) · [GNU AGPL-3.0](https://github.com/PolyPilot-Lab/dsh-edu/blob/c183efe5cad6d5f9aac039dfebe5bc7589a1b80f/LICENSE) · [Acknowledgements](https://github.com/PolyPilot-Lab/dsh-edu/blob/c183efe5cad6d5f9aac039dfebe5bc7589a1b80f/NOTICE) · [Third-party notices](https://github.com/PolyPilot-Lab/dsh-edu/blob/c183efe5cad6d5f9aac039dfebe5bc7589a1b80f/THIRD_PARTY_NOTICES.md)
+
+Based on [DSH-Go](https://github.com/ccch1mneyyy/dsh-go) and [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness). This community project is independent of the upstream projects.
 
 ## 2.1.0 · 2026-12-17
 
