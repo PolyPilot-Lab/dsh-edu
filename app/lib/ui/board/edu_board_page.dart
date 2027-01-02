@@ -430,15 +430,26 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
 
   bool _locked(EduBoardStep step) => step.predictionLocked(_unlockedPredictions.containsKey(step.id));
 
-  EduStepNarrationSegment _segmentFor(EduBoardStep step) => _player?.currentStepId == step.id
-      ? _player!.segment
-      : step.initialSegment(committed: _unlockedPredictions.containsKey(step.id));
+  EduStepNarrationSegment _segmentFor(EduBoardStep step) {
+    if (_player?.currentStepId == step.id) return _player!.segment;
+    // The voice controller publishes the ID synchronously. Match the exact
+    // standalone run for captions and cue timing, then revert on stop/replay.
+    if (_player == null &&
+        step.activePrediction != null &&
+        !_locked(step) &&
+        ref.read(readAloudProvider).id == _predictionReadId(step, EduStepNarrationSegment.explanation)) {
+      return EduStepNarrationSegment.explanation;
+    }
+    return step.initialSegment(committed: _unlockedPredictions.containsKey(step.id));
+  }
+
+  String _predictionReadId(EduBoardStep step, EduStepNarrationSegment segment) =>
+      '${_readPrefix}predict:$_contentRevision:${segment.name}:$_speechAttempt:${step.id}';
 
   // Ordinary read IDs remain stable so a lecture can adopt a single-step read.
-  // A prompt and a later answer can have the same board, step and even text.
-  String _readIdFor(EduBoardStep step) => step.activePrediction == null
+  String _readIdFor(EduBoardStep step, {EduStepNarrationSegment? segment}) => step.activePrediction == null
       ? '$_readPrefix${step.id}'
-      : '${_readPrefix}predict:$_contentRevision:${_segmentFor(step).name}:$_speechAttempt:${step.id}';
+      : _predictionReadId(step, segment ?? _segmentFor(step));
 
   void _cancelPrefetch() {
     if (_prefetchId case final id?) _readAloud.cancelPrefetch(id);
@@ -2006,7 +2017,14 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     if (!unlocked) _clearActiveCues(immediate: true);
     if (effects != null) _handlePlayerEffects(effects);
     if (unlocked && reading && player == null) {
-      _speakStep(step, forceStart: true, silentIfUnconfigured: true);
+      // The first standalone answer uses the same fallback as a lecture.
+      // A subsequent manual replay still reads the full card.
+      _speakStep(
+        step,
+        forceStart: true,
+        silentIfUnconfigured: true,
+        segment: EduStepNarrationSegment.explanation,
+      );
     }
   }
 
@@ -2028,7 +2046,9 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
           _playerTicker?.stop();
           _autoPlayHeardSpeech = false;
           _autoPlayNotifier.stop();
-          _cancelExpiredLectureLoad();
+          // A toolbar restart can wrap a playing last card to a silent prompt.
+          _cancelPrefetch();
+          _stopBoardSpeech();
           _syncPlayerWriteProgress();
           setState(() {});
         case EduPlayerStartExplanationEffect(:final stepId):
@@ -2697,7 +2717,9 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
 
   void _toggleStepRead(EduBoardStep step) {
     final stopping = ref.read(readAloudProvider).id == _readIdFor(step) && _ownsSpeech;
-    _stopAutoPlay(stopSpeech: stopping);
+    // Retire this page's run even when the new prompt is silent and no
+    // replacement toggle will be sent to the speech controller.
+    _stopAutoPlay(stopSpeech: true);
     if (_activeIndex != step.order) {
       _resetTimeRefState();
       setState(() => _activeIndex = step.order);
@@ -2710,17 +2732,18 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     bool forceStart = false,
     bool silentIfUnconfigured = false,
     VoidCallback? onUnavailable,
+    EduStepNarrationSegment? segment,
   }) {
     final current = ref.read(readAloudProvider).phaseOf(_readIdFor(step));
     if (forceStart && current != ReadAloudPhase.idle) return;
     final starting = current == ReadAloudPhase.idle;
-    final spoken = _spokenTextForStep(step);
+    final spoken = step.speechFor(segment ?? _segmentFor(step));
     if (spoken.isEmpty) {
       onUnavailable?.call();
       return;
     }
     if (starting) _speechAttempt = ++_nextAttempt;
-    final id = _readIdFor(step);
+    final id = _readIdFor(step, segment: segment);
     if (silentIfUnconfigured) {
       unawaited(_readAloud.toggle(id, spoken, onError: (error) {
         if (error is ReadAloudNotSetUp && mounted && id == _readIdFor(step)) onUnavailable?.call();

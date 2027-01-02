@@ -133,6 +133,100 @@ void main() {
   final reset = find.byKey(const ValueKey('predict-reset'));
   final leaked = find.textContaining(_secret, findRichText: true, skipOffstage: false);
 
+  EduBoardCard card(WidgetTester tester, String id) =>
+      tester.widgetList<EduBoardCard>(find.byType(EduBoardCard)).singleWhere((c) => c.step.id == id);
+
+  for (final playing in [false, true]) {
+    testWidgets('switch to silent prompt retires an answer while playing=$playing', (tester) async {
+      await mount(tester, page([
+        {'id': 'silent', 'title': '静默', 'body': '暂不揭示', 'predict': {..._gate, 'question': r'$$$$'}},
+        _prediction,
+        _next,
+      ], autoStart: false));
+      card(tester, 'p').onSelect();
+      await tester.pump();
+      await tester.tap(find.byKey(const ValueKey('edu-board-autoplay')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(speech.spoken, [_question]);
+      await tester.tap(skip.last);
+      await tester.pump();
+      final answer = speech.ids.last;
+      expect(answer, contains(':explanation:'));
+      if (playing) speech.play(answer);
+      await tester.pump();
+      final prefetch = speech.prefetches.keys.single;
+      card(tester, 'silent').onReadStep();
+      await tester.pump();
+      await tester.tap(reset);
+      await tester.pump();
+      expect(speech.stopped, contains(answer));
+      expect(speech.cancelled, contains(prefetch));
+      speech.finish(answer);
+      await tester.pump(const Duration(seconds: 10));
+      expect(canvas(tester).unlockedPredictStepIds, isEmpty);
+      expect(speech.spoken, [_question, '讲解$_secret']);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
+  testWidgets('toolbar restart at a silent first prompt stops the last standalone answer', (tester) async {
+    await mount(tester, page([
+      {'id': 'silent', 'title': '静默', 'body': '暂不揭示', 'predict': {..._gate, 'question': r'$$$$'}},
+      _prediction,
+    ], autoStart: false));
+    card(tester, 'p').onReadStep();
+    await tester.pump();
+    await tester.tap(skip.last);
+    await tester.pump();
+    final answer = speech.ids.last;
+    speech.play(answer);
+    await tester.pump();
+    await tester.tap(find.byKey(const ValueKey('edu-board-autoplay')));
+    await tester.pump();
+    expect(canvas(tester).activeStepId, 'silent');
+    expect(speech.stopped, contains(answer));
+    expect(speech.spoken, [_question, '讲解$_secret']);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('selecting a silent prompt does not cancel another page’s audio', (tester) async {
+    await mount(tester, page([
+      {'id': 'silent', 'title': '静默', 'body': '暂不揭示', 'predict': {..._gate, 'question': r'$$$$'}},
+    ], autoStart: false));
+    speech.play('other-page');
+    await tester.pump();
+    card(tester, 'silent').onReadStep();
+    await tester.pump();
+    expect(speech.stopped, isEmpty);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  for (final choose in [false, true]) {
+    testWidgets('standalone read speaks explanation on commit, then full text on replay (choose=$choose)', (tester) async {
+      final step = {..._prediction}..remove('say');
+      await mount(tester, page([step], autoStart: false));
+      card(tester, 'p').onReadStep();
+      await tester.pump();
+      expect(speech.spoken, [_question]);
+      await tester.tap(choose ? pick : skip);
+      await tester.pump();
+      expect(speech.spoken.last, '解析$_secret');
+      expect(speech.ids.last, contains(':explanation:'));
+      speech.play(speech.ids.last);
+      await tester.pump();
+      expect(find.text('观察图形。正文$_secret。理由$_secret'), findsNothing);
+      expect(find.text('解析$_secret'), findsWidgets);
+      speech.finish(speech.ids.last);
+      await tester.pump();
+      card(tester, 'p').onReadStep();
+      await tester.pump();
+      expect(speech.spoken.last, contains('正文$_secret'));
+      expect(speech.ids.last, contains(':full:'));
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
   for (final media in [false, true]) {
     testWidgets('chat preview cannot disclose protected ${media ? "formula" : "body"}', (tester) async {
       final source = jsonEncode({

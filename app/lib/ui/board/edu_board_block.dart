@@ -375,7 +375,7 @@ class _EduBoardBlockState extends ConsumerState<EduBoardBlock> with SingleTicker
       }
 
       final liveDoc = streamSnap.doc;
-      final firstStep = liveDoc.steps.first;
+      final firstStep = _previewStep(liveDoc.steps.first);
       final previewLine = _previewSnippet(firstStep);
       // The pending card's kind is unknown until its JSON is complete.
       final statusLine = '老师正在边写边讲 · 已就绪 ${streamSnap.completedStepCount} 步';
@@ -517,11 +517,9 @@ class _EduBoardBlockState extends ConsumerState<EduBoardBlock> with SingleTicker
         if (s.lab case final lab?) lab.typeLabel,
       if (doc.steps.any((s) => s.uiJson != null)) '交互公式/图表',
     };
-    final firstStep = doc.steps.first;
+    final firstStep = _previewStep(doc.steps.first);
     final previewLine = _previewSnippet(firstStep);
-    final formulaLine = firstStep.kind.isAssistedReveal || firstStep.predict != null
-        ? null
-        : _cleanFormula(firstStep.formula);
+    final formulaLine = firstStep.kind.isAssistedReveal ? null : _cleanFormula(firstStep.formula);
 
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -750,10 +748,23 @@ class _EduBoardBlockState extends ConsumerState<EduBoardBlock> with SingleTicker
   }
 }
 
+// Both streaming and finished previews must receive only public content.
+// Keep the disclosure decision independent of LaTeX formatting.
+EduBoardStep _previewStep(EduBoardStep step) {
+  if (step.predict == null) return step;
+  return EduBoardStep(
+    id: step.id,
+    columnIndex: step.columnIndex,
+    order: step.order,
+    kind: step.kind,
+    title: step.title,
+    body: step.captionFor(EduStepNarrationSegment.prompt),
+  );
+}
+
 String _previewSnippet(EduBoardStep step) {
   if (step.kind.isAssistedReveal) return '展开白板后查看提示或结论';
-  final body = step.predict == null ? step.body : step.captionFor(EduStepNarrationSegment.prompt);
-  final raw = step.title + (body.isNotEmpty ? '：$body' : '');
+  final raw = step.title + (step.body.isNotEmpty ? '：${step.body}' : '');
   return raw
       .replaceAll(r'$$', '')
       .replaceAll(r'$', '')
