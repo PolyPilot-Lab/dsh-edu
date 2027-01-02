@@ -240,10 +240,11 @@ class _EduBoardCanvasState extends State<EduBoardCanvas> with TickerProviderStat
   bool _hoverIsStylus = false;
   bool _hoverIsInvertedStylus = false;
   int _lastHoverStylusButtons = 0;
-  int? _lastHoverBarrelTapMs;
+  ({int button, int ms})? _lastHoverBarrelTap;
   Timer? _barrelPairWindow;
   ({EduStylusHardwareAction button, bool hover})? _lastBarrelEvent;
   StreamSubscription<EduStylusHardwareAction>? _stylusHardwareSub;
+  bool _isCurrentRoute = true;
   List<Offset> _lassoPoints = const [];
   Size _lastViewport = Size.zero;
 
@@ -253,27 +254,40 @@ class _EduBoardCanvasState extends State<EduBoardCanvas> with TickerProviderStat
   int get _nowMs => clock.now().millisecondsSinceEpoch;
 
   @override
-  void initState() {
-    super.initState();
-    _syncStylusHardwareSubscription();
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final isCurrent = ModalRoute.isCurrentOf(context) ?? true;
+    if (_isCurrentRoute != isCurrent || _stylusHardwareSub == null) {
+      _isCurrentRoute = isCurrent;
+      _syncStylusHardwareSubscription();
+    }
   }
 
   void _syncStylusHardwareSubscription() {
-    if (widget.onEditShortcut == null) {
+    if (!_isCurrentRoute || widget.onEditShortcut == null) {
       unawaited(_stylusHardwareSub?.cancel());
       _stylusHardwareSub = null;
+      _lastHoverStylusButtons = 0;
+      _lastHoverBarrelTap = null;
+      _barrelPairWindow?.cancel();
+      _barrelPairWindow = null;
+      _lastBarrelEvent = null;
       return;
     }
-    _stylusHardwareSub ??= EduStylusHardware.events.listen(_handleStylusHardwareAction);
+    _stylusHardwareSub ??= EduStylusHardware.events.listen(
+      _handleStylusHardwareAction,
+      onError: (_, _) {},
+    );
   }
 
   void _handleStylusHardwareAction(EduStylusHardwareAction action, {bool hover = false}) {
-    if (!mounted || ModalRoute.isCurrentOf(context) == false) return;
+    if (!mounted || !_isCurrentRoute) return;
     final cb = widget.onEditShortcut;
     if (cb == null) return;
     if (action != EduStylusHardwareAction.toggleEraser) {
-      // Pair one hover press with its Android key release, never two events from the same source.
+      // Pair one hover barrel release with its Android key release, never two same-source events.
       _barrelPairWindow?.cancel();
+      _barrelPairWindow = null;
       if (_lastBarrelEvent == (button: action, hover: !hover)) {
         _lastBarrelEvent = null;
         return;
@@ -316,8 +330,9 @@ class _EduBoardCanvasState extends State<EduBoardCanvas> with TickerProviderStat
     _routedPointer = null;
     _activeTipWorld = null;
     _lastHoverStylusButtons = 0;
-    _lastHoverBarrelTapMs = null;
+    _lastHoverBarrelTap = null;
     _barrelPairWindow?.cancel();
+    _barrelPairWindow = null;
     _lastBarrelEvent = null;
     _drawing = false;
     _pointers.clear();
@@ -576,21 +591,24 @@ class _EduBoardCanvasState extends State<EduBoardCanvas> with TickerProviderStat
     const barrelMask = kPrimaryStylusButton | kSecondaryStylusButton;
     if (e.kind == PointerDeviceKind.stylus && widget.onEditShortcut != null) {
       final pressed = e.buttons & barrelMask;
-      final newlyPressed = pressed & ~_lastHoverStylusButtons;
+      final released = _lastHoverStylusButtons & ~pressed;
       _lastHoverStylusButtons = pressed;
-      if (newlyPressed != 0) {
+      if (released == kPrimaryStylusButton || released == kSecondaryStylusButton) {
         final nowMs = e.timeStamp.inMilliseconds;
-        final prevMs = _lastHoverBarrelTapMs;
-        if (prevMs != null && nowMs >= prevMs && nowMs - prevMs <= _barrelDoubleTapWindowMs) {
-          _lastHoverBarrelTapMs = null;
+        final prev = _lastHoverBarrelTap;
+        if (prev != null &&
+            prev.button == released &&
+            nowMs >= prev.ms &&
+            nowMs - prev.ms <= _barrelDoubleTapWindowMs) {
+          _lastHoverBarrelTap = null;
           _handleStylusHardwareAction(
-            newlyPressed & kPrimaryStylusButton != 0
-                ? EduStylusHardwareAction.androidPrimary
-                : EduStylusHardwareAction.androidSecondary,
+            released == kPrimaryStylusButton
+                ? EduStylusHardwareAction.primaryBarrel
+                : EduStylusHardwareAction.secondaryBarrel,
             hover: true,
           );
         } else {
-          _lastHoverBarrelTapMs = nowMs;
+          _lastHoverBarrelTap = (button: released, ms: nowMs);
         }
       }
     } else {
@@ -675,7 +693,14 @@ class _EduBoardCanvasState extends State<EduBoardCanvas> with TickerProviderStat
       _pinchStartCam = null;
       _pinchMovedNotified = false;
       _activeStylusPointer = e.pointer;
-      if (_hoverWorld != null) setState(() => _hoverWorld = null);
+      _lastHoverStylusButtons = 0;
+      _lastHoverBarrelTap = null;
+      if (_hoverWorld != null || _hoverIsInvertedStylus) {
+        setState(() {
+          _hoverWorld = null;
+          _hoverIsInvertedStylus = false;
+        });
+      }
       if (_controlPointer == e.pointer) return;
       if (widget.stylusOnly && widget.tool != EduBoardTool.pan) {
         if (_isInkTool && e.kind == PointerDeviceKind.stylus && e.buttons == kPrimaryButton) {
@@ -687,6 +712,7 @@ class _EduBoardCanvasState extends State<EduBoardCanvas> with TickerProviderStat
     } else {
       _pointers[e.pointer] = e.localPosition;
       _hoverWorld = null;
+      _hoverIsInvertedStylus = false;
 
       // A resting palm between taps must not resolve the first tap. Keep
       // tracking fingers so intentional pinch and undo/redo still work.
@@ -897,7 +923,9 @@ class _EduBoardCanvasState extends State<EduBoardCanvas> with TickerProviderStat
     if (widget.ink.lastErasedStrokes.isNotEmpty) {
       _spawnErasedGhosts(widget.ink.lastErasedStrokes);
     }
+    final moved = _activeTipWorld != world;
     setState(() => _activeTipWorld = world);
+    if (!changed && moved) _bumpInkFx();
     if (changed) widget.onInkChanged();
   }
 

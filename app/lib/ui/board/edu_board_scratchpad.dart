@@ -269,12 +269,14 @@ class _EduBoardScratchpadState extends State<EduBoardScratchpad> {
   void _onPointerMove(PointerMoveEvent e) {
     if (!_drawing || e.pointer != _activePointer) return;
     final local = _clampLocal(e.localPosition);
+    final prevEraseRadius = _ink.isErasing ? _ink.activeEraseRadius : null;
     final changed = _ink.move(
       local,
       pressure: _stylusPressure(e),
       timestampMicros: e.timeStamp.inMicroseconds,
     );
-    if (changed || _activeTip != local) {
+    final nextEraseRadius = _ink.isErasing ? _ink.activeEraseRadius : null;
+    if (changed || _activeTip != local || prevEraseRadius != nextEraseRadius) {
       setState(() {
         _activeTip = local;
         if (changed) _inkVersion++;
@@ -318,7 +320,7 @@ class _EduBoardScratchpadState extends State<EduBoardScratchpad> {
   }
 
   void _onPointerExit(PointerExitEvent _) {
-    if (_hoverPos == null) return;
+    if (_hoverPos == null && !_hoverIsInvertedStylus) return;
     setState(() {
       _hoverPos = null;
       _hoverIsInvertedStylus = false;
@@ -481,8 +483,11 @@ class _EduBoardScratchpadState extends State<EduBoardScratchpad> {
                                   ink: _ink,
                                   version: _inkVersion,
                                   showMarginLine: widget.showMarginLine,
-                                  activeTool: (_ink.isErasing || _hoverIsInvertedStylus) ? EduBoardTool.eraser : _tool,
+                                  activeTool: (_ink.isErasing || (_activeTip == null && _hoverIsInvertedStylus))
+                                      ? EduBoardTool.eraser
+                                      : _tool,
                                   activeTip: _activeTip,
+                                  activeEraseRadius: _ink.isErasing ? _ink.activeEraseRadius : null,
                                   hoverPos: _hoverPos,
                                   blueInk: _blueInkColor(palette.isDark),
                                   redInk: _redInkColor(palette.isDark),
@@ -926,6 +931,7 @@ class _ScratchpadPainter extends CustomPainter {
     required this.showMarginLine,
     required this.activeTool,
     required this.activeTip,
+    required this.activeEraseRadius,
     required this.hoverPos,
     required this.blueInk,
     required this.redInk,
@@ -938,6 +944,7 @@ class _ScratchpadPainter extends CustomPainter {
   final bool showMarginLine;
   final EduBoardTool activeTool;
   final Offset? activeTip;
+  final double? activeEraseRadius;
   final Offset? hoverPos;
   final Color blueInk;
   final Color redInk;
@@ -999,7 +1006,7 @@ class _ScratchpadPainter extends CustomPainter {
     final pos = activeTip ?? hoverPos;
     if (pos == null) return;
     if (activeTool == EduBoardTool.eraser) {
-      final r = activeTip != null ? ink.activeEraseRadius : 16.0;
+      final r = activeEraseRadius ?? 16.0;
       canvas.drawCircle(pos, r, Paint()..color = redInk.withValues(alpha: 0.10));
       canvas.drawCircle(
         pos,
@@ -1044,5 +1051,6 @@ class _ScratchpadPainter extends CustomPainter {
       old.showMarginLine != showMarginLine ||
       old.activeTool != activeTool ||
       old.activeTip != activeTip ||
+      old.activeEraseRadius != activeEraseRadius ||
       old.hoverPos != hoverPos;
 }

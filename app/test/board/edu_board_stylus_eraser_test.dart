@@ -11,6 +11,8 @@ import 'package:dsh_app/ui/board/edu_stylus_hardware.dart';
 import 'package:dsh_app/ui/theme/theme.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -123,7 +125,7 @@ void main() {
   });
 
   group('EduStylusHardware event parsing', () {
-    test('maps doubleTap, toggleEraser and squeeze to toggleEraser while respecting iOS ignore', () {
+    test('maps iOS/Android doubleTap & squeeze events while respecting iOS ignore and barrel keyCodes', () {
       expect(
         EduStylusHardware.parseEvent({'event': 'doubleTap', 'preferredAction': 'switchEraser'}),
         EduStylusHardwareAction.toggleEraser,
@@ -144,12 +146,94 @@ void main() {
         EduStylusHardware.parseEvent({'event': 'squeeze', 'preferredAction': 'ignore'}),
         isNull,
       );
-      expect(EduStylusHardware.parseEvent('toggleEraser'), EduStylusHardwareAction.toggleEraser);
+      expect(
+        EduStylusHardware.parseEvent({'event': 'doubleTap', 'source': 'android_stylus_key', 'keyCode': 308}),
+        EduStylusHardwareAction.primaryBarrel,
+      );
+      expect(
+        EduStylusHardware.parseEvent({'event': 'doubleTap', 'source': 'android_stylus_key', 'keyCode': 309}),
+        EduStylusHardwareAction.secondaryBarrel,
+      );
+      expect(
+        EduStylusHardware.parseEvent({'event': 'doubleTap', 'source': 'android_stylus_key', 'keyCode': 311}),
+        EduStylusHardwareAction.toggleEraser,
+      );
+      expect(EduStylusHardware.parseEvent('doubleTap'), isNull);
       expect(EduStylusHardware.parseEvent({'event': 'unknown'}), isNull);
     });
   });
 
   group('Whiteboard hardware stylus double-tap & inverted-stylus pressure eraser', () {
+    testWidgets('native EventChannel subscribes, decodes envelopes, and detaches behind modal routes', (tester) async {
+      const channel = 'dsh/stylus/events';
+      const codec = StandardMethodCodec();
+      final messenger = tester.binding.defaultBinaryMessenger;
+      final lifecycle = <String>[];
+      EduStylusHardware.debugNativeChannelSupported = true;
+      messenger.setMockMessageHandler(channel, (message) async {
+        final call = codec.decodeMethodCall(message);
+        lifecycle.add(call.method);
+        return codec.encodeSuccessEnvelope(null);
+      });
+      addTearDown(() {
+        EduStylusHardware.debugNativeChannelSupported = null;
+        messenger.setMockMessageHandler(channel, null);
+      });
+
+      Future<void> emitNative(Map<String, Object?> payload) async {
+        await messenger.handlePlatformMessage(
+          channel,
+          codec.encodeSuccessEnvelope(payload),
+          (_) {},
+        );
+        await tester.pump();
+        await tester.pump();
+      }
+
+      await _mountBoard(tester);
+      expect(lifecycle, ['listen']);
+      expect(_canvas(tester).tool, EduBoardTool.pan);
+
+      await emitNative({'event': 'doubleTap', 'source': 'android_stylus_key', 'keyCode': 308});
+      expect(_canvas(tester).tool, EduBoardTool.eraser);
+
+      await emitNative({'event': 'doubleTap', 'source': 'android_stylus_key', 'keyCode': 309});
+      expect(_canvas(tester).tool, EduBoardTool.bluePen);
+
+      await emitNative({'event': 'doubleTap', 'source': 'android_stylus_key', 'keyCode': 311});
+      expect(_canvas(tester).tool, EduBoardTool.eraser);
+
+      await emitNative({'event': 'squeeze', 'preferredAction': 'ignore'});
+      expect(_canvas(tester).tool, EduBoardTool.eraser);
+
+      await emitNative({'event': 'squeeze', 'preferredAction': 'switchEraser'});
+      expect(_canvas(tester).tool, EduBoardTool.bluePen);
+
+      // Pushing a modal route detaches native channel subscription and ignores background events.
+      final navigator = Navigator.of(tester.element(find.byType(EduBoardCanvas)));
+      unawaited(navigator.push(MaterialPageRoute<void>(builder: (_) => const Scaffold(body: Text('modal')))));
+      await tester.pumpAndSettle();
+      expect(lifecycle, ['listen', 'cancel']);
+
+      await emitNative({'event': 'doubleTap', 'source': 'android_stylus_key', 'keyCode': 311});
+      expect(
+        tester.widget<EduBoardCanvas>(find.byType(EduBoardCanvas, skipOffstage: false)).tool,
+        EduBoardTool.bluePen,
+      );
+
+      // Popping restores native subscription and toggling.
+      navigator.pop();
+      await tester.pumpAndSettle();
+      expect(lifecycle, ['listen', 'cancel', 'listen']);
+
+      await emitNative({'event': 'doubleTap', 'source': 'android_stylus_key', 'keyCode': 311});
+      expect(_canvas(tester).tool, EduBoardTool.eraser);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+      expect(lifecycle, ['listen', 'cancel', 'listen', 'cancel']);
+    });
+
     testWidgets('Apple Pencil / Android hardware double-tap toggles between pen and eraser cleanly', (tester) async {
       final controller = StreamController<EduStylusHardwareAction>.broadcast();
       EduStylusHardware.debugEventStream = controller.stream;
@@ -175,12 +259,21 @@ void main() {
       expect(_canvas(tester).tool, EduBoardTool.bluePen);
       expect(find.text('已切回蓝笔'), findsOneWidget);
 
-      // No stray strokes created by hardware events.
+      // Hardware toggle during a deferred single-tap window cancels the tap without leaving a stray dot.
+      final canvasRect = tester.getRect(find.byType(EduBoardCanvas));
+      final tapPos = canvasRect.topLeft + const Offset(820, 260);
+      final tap = await tester.startGesture(tapPos, kind: PointerDeviceKind.stylus);
+      await tap.up();
+      await tester.pump(const Duration(milliseconds: 50));
+      controller.add(EduStylusHardwareAction.toggleEraser);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(_canvas(tester).tool, EduBoardTool.eraser);
       expect(_canvas(tester).ink.strokes, isEmpty);
       await tester.pumpWidget(const SizedBox.shrink());
     });
 
-    testWidgets('hover stylus barrel-button double-tap toggles eraser', (tester) async {
+    testWidgets('hover barrel release and Android key dedupe handle long dwell, reverse order, expiry, and secondary', (tester) async {
       final controller = StreamController<EduStylusHardwareAction>.broadcast();
       EduStylusHardware.debugEventStream = controller.stream;
       addTearDown(() async {
@@ -202,44 +295,146 @@ void main() {
         );
       }
 
+      final primary = EduStylusHardware.parseEvent({
+        'event': 'doubleTap',
+        'source': 'android_stylus_key',
+        'keyCode': 308,
+      })!;
+      final secondary = EduStylusHardware.parseEvent({
+        'event': 'doubleTap',
+        'source': 'android_stylus_key',
+        'keyCode': 309,
+      })!;
+
+      // Primary press 2 held >150ms (200ms dwell): must fire on UP, not DOWN, and pair cleanly with Android UP.
       hover(kPrimaryStylusButton, const Duration(milliseconds: 100));
       hover(0, const Duration(milliseconds: 150));
       await tester.pump();
       expect(_canvas(tester).tool, EduBoardTool.pan);
 
       hover(kPrimaryStylusButton, const Duration(milliseconds: 260));
-      hover(0, const Duration(milliseconds: 300));
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(_canvas(tester).tool, EduBoardTool.pan);
+
+      hover(0, const Duration(milliseconds: 460));
       await tester.pump();
       expect(_canvas(tester).tool, EduBoardTool.eraser);
 
-      // Android can also report the same release through the native key channel.
       await tester.pump(const Duration(milliseconds: 40));
-      final primary = EduStylusHardware.parseEvent({
-        'event': 'doubleTap', 'source': 'android_stylus_key', 'keyCode': 308,
-      })!;
-      controller.add(primary);
-      await tester.pump();
-      await tester.pump();
-      expect(_canvas(tester).tool, EduBoardTool.eraser);
-      await tester.pump(const Duration(milliseconds: 500));
-
-      // Two distinct native gestures must not be throttled.
-      controller.add(primary);
-      await tester.pump();
-      await tester.pump();
-      expect(_canvas(tester).tool, EduBoardTool.bluePen);
       controller.add(primary);
       await tester.pump();
       await tester.pump();
       expect(_canvas(tester).tool, EduBoardTool.eraser);
 
-      // Second barrel double-tap returns to pen.
-      hover(kSecondaryStylusButton, const Duration(milliseconds: 800));
-      hover(0, const Duration(milliseconds: 840));
-      hover(kSecondaryStylusButton, const Duration(milliseconds: 980));
-      hover(0, const Duration(milliseconds: 1020));
+      // Reverse arrival order (native UP arrives before hover UP within 150ms): still toggles once.
+      await tester.pump(const Duration(milliseconds: 200));
+      hover(kPrimaryStylusButton, const Duration(milliseconds: 700));
+      hover(0, const Duration(milliseconds: 740));
+      hover(kPrimaryStylusButton, const Duration(milliseconds: 860));
+      controller.add(primary);
+      await tester.pump();
       await tester.pump();
       expect(_canvas(tester).tool, EduBoardTool.bluePen);
+      await tester.pump(const Duration(milliseconds: 40));
+      hover(0, const Duration(milliseconds: 900));
+      await tester.pump();
+      expect(_canvas(tester).tool, EduBoardTool.bluePen);
+
+      // After the 150ms dedupe window expires, a later native event from the same button is NOT swallowed.
+      hover(kPrimaryStylusButton, const Duration(milliseconds: 1200));
+      hover(0, const Duration(milliseconds: 1240));
+      hover(kPrimaryStylusButton, const Duration(milliseconds: 1360));
+      hover(0, const Duration(milliseconds: 1400));
+      await tester.pump();
+      expect(_canvas(tester).tool, EduBoardTool.eraser);
+      await tester.pump(const Duration(milliseconds: 160));
+      controller.add(primary);
+      await tester.pump();
+      await tester.pump();
+      expect(_canvas(tester).tool, EduBoardTool.bluePen);
+
+      // Two consecutive native gestures without waiting must not throttle each other.
+      controller.add(primary);
+      await tester.pump();
+      await tester.pump();
+      expect(_canvas(tester).tool, EduBoardTool.eraser);
+      controller.add(primary);
+      await tester.pump();
+      await tester.pump();
+      expect(_canvas(tester).tool, EduBoardTool.bluePen);
+
+      // Cross-button hover (primary followed by secondary within 450ms) must NOT trigger a toggle.
+      hover(kPrimaryStylusButton, const Duration(milliseconds: 2000));
+      hover(0, const Duration(milliseconds: 2040));
+      hover(kSecondaryStylusButton, const Duration(milliseconds: 2140));
+      hover(0, const Duration(milliseconds: 2180));
+      await tester.pump();
+      expect(_canvas(tester).tool, EduBoardTool.bluePen);
+
+      // Secondary barrel double-tap with >150ms dwell pairs with Android keyCode 309 without self-canceling.
+      // (2180 above was the first secondary release; press 2 held 200ms releases at 2480, delta = 300ms <= 450ms.)
+      hover(kSecondaryStylusButton, const Duration(milliseconds: 2280));
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(_canvas(tester).tool, EduBoardTool.bluePen);
+      hover(0, const Duration(milliseconds: 2480));
+      await tester.pump();
+      expect(_canvas(tester).tool, EduBoardTool.eraser);
+      await tester.pump(const Duration(milliseconds: 40));
+      controller.add(secondary);
+      await tester.pump();
+      await tester.pump();
+      expect(_canvas(tester).tool, EduBoardTool.eraser);
+
+      // Cross-button native event within 150ms (hover secondary -> native primary) must NOT be paired away.
+      hover(kSecondaryStylusButton, const Duration(milliseconds: 3000));
+      hover(0, const Duration(milliseconds: 3040));
+      hover(kSecondaryStylusButton, const Duration(milliseconds: 3160));
+      hover(0, const Duration(milliseconds: 3200));
+      await tester.pump();
+      expect(_canvas(tester).tool, EduBoardTool.bluePen);
+      await tester.pump(const Duration(milliseconds: 40));
+      controller.add(primary);
+      await tester.pump();
+      await tester.pump();
+      expect(_canvas(tester).tool, EduBoardTool.eraser);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+
+    testWidgets('dragging eraser across blank canvas space repaints the live eraser ring', (tester) async {
+      final controller = StreamController<EduStylusHardwareAction>.broadcast();
+      EduStylusHardware.debugEventStream = controller.stream;
+      addTearDown(() async {
+        EduStylusHardware.debugEventStream = null;
+        await controller.close();
+      });
+
+      await _mountBoard(tester);
+      controller.add(EduStylusHardwareAction.toggleEraser);
+      await tester.pump();
+      await tester.pump();
+      expect(_canvas(tester).tool, EduBoardTool.eraser);
+
+      final canvasFinder = find.byType(EduBoardCanvas);
+      final canvasRect = tester.getRect(canvasFinder);
+      final inkPaint = find
+          .descendant(of: canvasFinder, matching: find.byType(CustomPaint))
+          .evaluate()
+          .map((e) => e.renderObject)
+          .whereType<RenderCustomPaint>()
+          .firstWhere((ro) => ro.painter?.runtimeType.toString() == '_WorldInkPainter');
+
+      final start = canvasRect.topLeft + const Offset(820, 260);
+      final drag = await tester.startGesture(start, kind: PointerDeviceKind.touch);
+      await tester.pump();
+      expect(inkPaint.debugNeedsPaint, isFalse);
+
+      // Drag across empty space with no pressure/stroke changes; ring painter must still be invalidated.
+      await drag.moveBy(const Offset(64, 32));
+      expect(inkPaint.debugNeedsPaint, isTrue);
+      await tester.pump();
+      await drag.up();
+      await tester.pump();
       await tester.pumpWidget(const SizedBox.shrink());
     });
 

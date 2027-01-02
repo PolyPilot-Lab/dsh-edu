@@ -12,12 +12,16 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 /// Semantic hardware shortcut emitted by a stylus barrel gesture or button.
-enum EduStylusHardwareAction { toggleEraser, androidPrimary, androidSecondary }
+enum EduStylusHardwareAction { toggleEraser, primaryBarrel, secondaryBarrel }
 
 /// Subscribes to native stylus hardware gestures (e.g. Apple Pencil double-tap)
 /// while gracefully degrading to a no-op stream on platforms without the channel.
 abstract final class EduStylusHardware {
   static const EventChannel _channel = EventChannel('dsh/stylus/events');
+
+  // Android KeyEvent.KEYCODE_STYLUS_BUTTON_PRIMARY / SECONDARY.
+  static const int _androidKeyPrimary = 308;
+  static const int _androidKeySecondary = 309;
 
   static final _nativeEvents = _channel
       .receiveBroadcastStream()
@@ -29,6 +33,11 @@ abstract final class EduStylusHardware {
   @visibleForTesting
   static Stream<EduStylusHardwareAction>? debugEventStream;
 
+  /// Optional test hook overriding native channel availability so tests can
+  /// exercise the real `EventChannel('dsh/stylus/events')` codec and lifecycle.
+  @visibleForTesting
+  static bool? debugNativeChannelSupported;
+
   /// Broadcast stream of hardware stylus actions. Native channel attachment is
   /// reference-counted so iOS/Android only register interactions while a board
   /// is mounted and listening.
@@ -36,7 +45,8 @@ abstract final class EduStylusHardware {
     final override = debugEventStream;
     if (override != null) return override;
     // EventChannel reports missing listen/cancel handlers via FlutterError, not stream errors.
-    if (kIsWeb || !(Platform.isIOS || Platform.isAndroid)) return const Stream.empty();
+    final nativeSupported = debugNativeChannelSupported ?? (!kIsWeb && (Platform.isIOS || Platform.isAndroid));
+    if (!nativeSupported) return const Stream.empty();
     return _nativeEvents;
   }
 
@@ -44,22 +54,16 @@ abstract final class EduStylusHardware {
   /// when the user configured the OS to ignore the gesture.
   @visibleForTesting
   static EduStylusHardwareAction? parseEvent(Object? raw) {
-    if (raw is String) {
-      return switch (raw) {
-        'doubleTap' || 'toggleEraser' || 'squeeze' => EduStylusHardwareAction.toggleEraser,
-        _ => null,
-      };
-    }
     if (raw is! Map) return null;
     final event = raw['event']?.toString();
     final preferredAction = raw['preferredAction']?.toString();
     if (preferredAction == 'ignore') return null;
     if (event == 'doubleTap' && raw['source'] == 'android_stylus_key') {
-      if (raw['keyCode'] == 308) return EduStylusHardwareAction.androidPrimary;
-      if (raw['keyCode'] == 309) return EduStylusHardwareAction.androidSecondary;
+      if (raw['keyCode'] == _androidKeyPrimary) return EduStylusHardwareAction.primaryBarrel;
+      if (raw['keyCode'] == _androidKeySecondary) return EduStylusHardwareAction.secondaryBarrel;
     }
     return switch (event) {
-      'doubleTap' || 'toggleEraser' || 'squeeze' => EduStylusHardwareAction.toggleEraser,
+      'doubleTap' || 'squeeze' => EduStylusHardwareAction.toggleEraser,
       _ => null,
     };
   }

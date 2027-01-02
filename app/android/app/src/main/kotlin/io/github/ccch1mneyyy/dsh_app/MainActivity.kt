@@ -303,8 +303,8 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        if (event.repeatCount == 0 && !event.isCanceled &&
-            stylus?.dispatch(event.keyCode, event.action, event.eventTime) == true
+        if (event.repeatCount == 0 &&
+            stylus?.dispatch(event.keyCode, event.action, event.eventTime, event.isCanceled) == true
         ) return true
         return super.dispatchKeyEvent(event)
     }
