@@ -236,7 +236,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   }
 
   final Set<String> _prefetchedStep0BoardKeys = {};
-  String? _step0PrefetchId;
+  static int _nextStep0Attempt = 0;
+  VoidCallback? _cancelStep0Prefetch;
   bool _boardPrefsPrewarmed = false;
 
   void _maybePrefetchBoardStep0(String sessionId, List<ChatItem> items) {
@@ -256,13 +257,17 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     if (_prefetchedStep0BoardKeys.length > 64) {
       _prefetchedStep0BoardKeys.remove(_prefetchedStep0BoardKeys.first);
     }
-    final prefetchId = 'board-step0-prefetch:$sessionId:${snap.doc.id}:${step0.id}';
-    final prevId = _step0PrefetchId;
-    if (prevId != null && prevId != prefetchId) {
-      ref.read(readAloudProvider.notifier).cancelPrefetch(prevId);
-    }
-    _step0PrefetchId = prefetchId;
-    unawaited(ref.read(readAloudProvider.notifier).prefetch(prefetchId, spoken, maxChunks: 2));
+    _revokeStep0Prefetch();
+    // Match board playback's chunking while keeping cancellation local to this attempt.
+    final prefetchId = 'prefetch:step0:${++_nextStep0Attempt}:edu_board:${snap.doc.id}:${step0.id}';
+    final voice = ref.read(readAloudProvider.notifier);
+    _cancelStep0Prefetch = () => voice.cancelPrefetch(prefetchId);
+    unawaited(voice.prefetch(prefetchId, spoken, maxChunks: 2));
+  }
+
+  void _revokeStep0Prefetch() {
+    _cancelStep0Prefetch?.call();
+    _cancelStep0Prefetch = null;
   }
 
   void _tryHandleEduBoardArrival(String sessionId) {
@@ -1097,6 +1102,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
 
   @override
   void dispose() {
+    _revokeStep0Prefetch();
     _toTop?.dispose();
     _sprintTimer?.cancel();
     _sprintTimer = null;
@@ -3408,22 +3414,16 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       _boardTrackedSessionId = sessionId;
       _seenBoardDocIds.clear();
       _prefetchedStep0BoardKeys.clear();
-      final stalePrefetch = _step0PrefetchId;
-      _step0PrefetchId = null;
+      _revokeStep0Prefetch();
       _boardBaselineReady = false;
       final shouldPrewarm = edu && !_boardPrefsPrewarmed;
-      if (shouldPrewarm) _boardPrefsPrewarmed = true;
-      if (stalePrefetch != null || shouldPrewarm) {
+      if (shouldPrewarm) {
+        _boardPrefsPrewarmed = true;
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (!mounted) return;
-          if (stalePrefetch != null) {
-            ref.read(readAloudProvider.notifier).cancelPrefetch(stalePrefetch);
-          }
-          if (shouldPrewarm) {
-            unawaited(ref.read(eduBoardWritePaceProvider.notifier).ensureLoaded());
-            unawaited(ref.read(eduBoardAdvanceModeProvider.notifier).ensureLoaded());
-            unawaited(ref.read(readAloudProvider.notifier).readyPlaybackRate());
-          }
+          unawaited(ref.read(eduBoardWritePaceProvider.notifier).ensureLoaded());
+          unawaited(ref.read(eduBoardAdvanceModeProvider.notifier).ensureLoaded());
+          unawaited(ref.read(readAloudProvider.notifier).readyPlaybackRate());
         });
       }
       if (edu && sessionId != null) {

@@ -225,6 +225,67 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('disposing chat cancels a step-0 connection while the voice provider stays alive', (tester) async {
+    _useTabletView(tester);
+    SharedPreferences.setMockInitialValues({
+      'edu_board.expand_policy.v1': EduBoardExpandPolicy.learning.name,
+    });
+    final showChat = ValueNotifier(true);
+    addTearDown(showChat.dispose);
+    final handshake = Completer<EdgeTtsSocket>();
+    final requests = <String>[];
+    var connects = 0;
+    final harness = ChatHarness(session: 's1', states: {'s1': const ChatState(loading: false)});
+    mockClipboard(tester);
+    await tester.pumpWidget(
+      testApp(
+        ValueListenableBuilder<bool>(
+          valueListenable: showChat,
+          builder: (_, visible, _) => visible ? const HomeShell() : const SizedBox.shrink(),
+        ),
+        overrides: [
+          studyLedgerProvider.overrideWith((ref) async => StudyLedger.empty),
+          workspacesProvider.overrideWith(_FakeWorkspaces.new),
+          layoutPrefsProvider.overrideWith(_FixedLayoutPrefs.new),
+          speechVoiceSettingsProvider.overrideWith(_EdgeVoiceSettings.new),
+          edgeTtsPrefetchConnectorProvider.overrideWithValue((uri, headers) {
+            connects++;
+            return handshake.future;
+          }),
+          ...harness.overrides,
+        ],
+      ),
+    );
+    await pumpFrames(tester, 8);
+    final container = _container(tester);
+    final voice = container.read(readAloudProvider.notifier);
+    harness.controllers['s1']!.emit(ChatState(
+      loading: false,
+      running: true,
+      items: [
+        AssistantChatItem(
+          id: 'a1',
+          rowKey: 'r1',
+          text: '```dsh-board\n{"id":"gone","steps":[{"body":"求导","say":"先看导数的定义"}',
+          reasoning: '',
+          streaming: true,
+          seq: 1,
+        ),
+      ],
+    ));
+    await pumpFrames(tester, 6);
+    expect(connects, 1);
+    showChat.value = false;
+    await pumpFrames(tester, 3);
+    expect(find.byType(ChatScreen, skipOffstage: false), findsNothing);
+    expect(container.read(readAloudProvider.notifier), same(voice));
+    final socket = _FakeEdgeSocket(onSsml: requests.add);
+    handshake.complete(socket);
+    await pumpFrames(tester, 4);
+    expect(requests, isEmpty);
+    expect(socket._ctrl.isClosed, isTrue);
+  });
+
   testWidgets('explicit opt-out suppresses streaming auto-open and voice prefetch for that reply', (tester) async {
     _useTabletView(tester);
     SharedPreferences.setMockInitialValues({
