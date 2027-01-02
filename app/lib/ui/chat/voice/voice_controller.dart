@@ -73,6 +73,25 @@ class _VoiceTarget {
   bool current(DshClient? active) => identical(client, active) && identical(generation, client.mux.generation);
 }
 
+// The event stream is shared, and native cancel is not scoped to a caller.
+// Keep its acknowledgement even when the previous controller is disposed.
+class _VoiceBridgeLease {
+  static final _leases = Expando<_VoiceBridgeLease>();
+  static final _platform = _VoiceBridgeLease();
+
+  static _VoiceBridgeLease of(VoiceBridge bridge) =>
+      bridge is MethodChannelVoiceBridge ? _platform : _leases[bridge] ??= _VoiceBridgeLease();
+
+  VoiceInputController? owner;
+  Future<void>? cleanup;
+
+  Future<void> cancel(VoiceBridge bridge) => cleanup ??= Future<void>.sync(bridge.cancel)
+      .catchError((Object _) {
+        // The bridge may already have detached.
+      })
+      .whenComplete(() => cleanup = null);
+}
+
 class VoiceInputController extends ChangeNotifier with WidgetsBindingObserver {
   VoiceInputController({
     required this.input,
@@ -158,6 +177,9 @@ class VoiceInputController extends ChangeNotifier with WidgetsBindingObserver {
   final bool _observing;
   void Function(VoiceMessage message)? onMessage;
 
+  /// Only changes made by this dictation, including a cancelled draft's restore.
+  ValueChanged<String>? onDraftChanged;
+
   /// A dictation put its words in the composer (usage statistics).
   final VoidCallback? onRecognized;
   final level = ValueNotifier<double>(0);
@@ -169,10 +191,12 @@ class VoiceInputController extends ChangeNotifier with WidgetsBindingObserver {
   MuxGeneration? _probedGeneration;
   Future<void>? _refreshing;
   Future<void>? _cancelling;
+  late final _lease = _VoiceBridgeLease.of(bridge);
   int _catalogProbe = 0;
   bool _disposed = false;
   bool _foreground = true;
   bool _requestingPermission = false;
+  bool _awaitingHandoff = false;
 
   VoicePhase _phase = VoicePhase.idle;
   bool _holding = false;
@@ -227,7 +251,14 @@ class VoiceInputController extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   Future<void> _refresh() async {
-    final caps = await bridge.capabilities();
+    VoiceCapabilities caps;
+    try {
+      caps = await bridge.capabilities();
+    } on MissingPluginException {
+      caps = VoiceCapabilities.none;
+    } on PlatformException {
+      caps = VoiceCapabilities.none;
+    }
     if (_disposed) return;
     _caps = caps;
     final c = client();
@@ -291,26 +322,65 @@ class VoiceInputController extends ChangeNotifier with WidgetsBindingObserver {
     scheduleMicrotask(() => unawaited(refresh()));
   }
 
-  Future<void> start({bool hold = false}) async {
-    if (_cancelling case final pending?) {
-      // A queued hold could start after the finger has already lifted.
-      if (hold) return;
-      await pending;
-    }
+  Future<void> start({bool hold = false, Future<void>? waitFor, VoidCallback? onBeforeOpen}) async {
     if (active || _disposed || !_foreground) return;
+    if (hold && _lease.cleanup != null) return;
     final operation = ++_operation;
-    _holding = hold;
     _fallbackTried = false;
     _switching = false;
     _runClient = client();
     _runInputOwner = _inputOwner();
     _runGeneration = _runClient?.mux.generation;
+    final previous = _lease.owner;
+    _lease.owner = this;
+    if (previous != null) unawaited(previous.cancel());
+    if (!identical(_lease.owner, this)) return;
+    _holding = hold;
+    _awaitingHandoff = true;
     _setPhase(VoicePhase.starting);
+    // Reserve the operation before waiting: cancel, releaseHold and a third
+    // claimant must be able to invalidate this start during the handoff.
+    try {
+      while (true) {
+        final leasePending = _lease.cleanup;
+        final extraPending = waitFor;
+        waitFor = null;
+        if (leasePending == null && extraPending == null) break;
+        if (leasePending != null) await leasePending;
+        if (!_current(operation)) return;
+        if (extraPending != null) {
+          await extraPending.catchError((Object _) {});
+        }
+        if (!_current(operation)) return;
+      }
+    } finally {
+      if (operation == _operation) _awaitingHandoff = false;
+    }
+    if (!_current(operation)) return;
+    if (!_foreground || !_hostCurrent) {
+      await cancel();
+      return;
+    }
+    if (onBeforeOpen != null) {
+      try {
+        onBeforeOpen();
+      } on Object {
+        if (_current(operation)) _finish();
+        rethrow;
+      }
+      if (!_current(operation)) return;
+    }
     final VoicePermission permission;
     _requestingPermission = true;
     try {
       permission = await bridge.requestPermission();
     } on PlatformException {
+      if (_current(operation)) {
+        _finish();
+        _say(VoiceMessage(appL10n.chatVoiceMicrophoneFailed));
+      }
+      return;
+    } on MissingPluginException {
       if (_current(operation)) {
         _finish();
         _say(VoiceMessage(appL10n.chatVoiceMicrophoneFailed));
@@ -427,6 +497,12 @@ class VoiceInputController extends ChangeNotifier with WidgetsBindingObserver {
     } on PlatformException catch (error) {
       if (_current(operation) && _engine == VoiceEngine.system) _error(operation, _platformCode(error));
       return;
+    } on MissingPluginException {
+      if (_current(operation)) {
+        _finish();
+        _say(VoiceMessage(appL10n.chatVoiceMicrophoneFailed));
+      }
+      return;
     }
     if (!_current(operation) || _engine != VoiceEngine.system || _switching || _phase != VoicePhase.starting) return;
     Feel.moment(Haptic.micOn, Cue.micOn);
@@ -462,6 +538,12 @@ class VoiceInputController extends ChangeNotifier with WidgetsBindingObserver {
         _say(VoiceMessage(voiceErrorText(_platformCode(error))));
       }
       return;
+    } on MissingPluginException {
+      if (_current(operation)) {
+        _finish();
+        _say(VoiceMessage(appL10n.chatVoiceMicrophoneFailed));
+      }
+      return;
     }
     if (!_current(operation) || _phase != VoicePhase.starting) return;
     if (!target.current(client())) {
@@ -484,6 +566,12 @@ class VoiceInputController extends ChangeNotifier with WidgetsBindingObserver {
       if (_current(operation)) {
         _finish();
         _say(VoiceMessage(voiceErrorText(_platformCode(error))));
+      }
+      return;
+    } on MissingPluginException {
+      if (_current(operation)) {
+        _finish();
+        _say(VoiceMessage(appL10n.chatVoiceMicrophoneFailed));
       }
       return;
     }
@@ -542,6 +630,12 @@ class VoiceInputController extends ChangeNotifier with WidgetsBindingObserver {
         _say(VoiceMessage(voiceErrorText(_platformCode(error))));
       }
       return;
+    } on MissingPluginException {
+      if (_current(operation)) {
+        _finish();
+        _say(VoiceMessage(appL10n.chatVoiceMicrophoneFailed));
+      }
+      return;
     }
     if (!_current(operation)) return;
     if (cloud == null || wav == null || wav.length < 44 + 9600) {
@@ -577,9 +671,7 @@ class VoiceInputController extends ChangeNotifier with WidgetsBindingObserver {
     _restoreDraft();
     _heard = '';
     _setPhase(VoicePhase.starting);
-    try {
-      await bridge.cancel();
-    } catch (_) {}
+    await _lease.cancel(bridge);
     if (!_current(operation)) return;
     if (!_hostCurrent) {
       _finish();
@@ -613,13 +705,18 @@ class VoiceInputController extends ChangeNotifier with WidgetsBindingObserver {
     if (_engine == VoiceEngine.system) {
       _finalTimeout = Timer(const Duration(seconds: 6), () {
         if (!_current(operation) || _engine != VoiceEngine.system) return;
-        unawaited(bridge.cancel());
+        unawaited(_lease.cancel(bridge));
         _completeSystem(_heard);
       });
       try {
         await bridge.stop();
       } on PlatformException catch (error) {
         if (_current(operation) && _engine == VoiceEngine.system) _error(operation, _platformCode(error));
+      } on MissingPluginException {
+        if (_current(operation)) {
+          _finish();
+          _say(VoiceMessage(appL10n.chatVoiceMicrophoneFailed));
+        }
       }
       return;
     }
@@ -636,6 +733,12 @@ class VoiceInputController extends ChangeNotifier with WidgetsBindingObserver {
       if (_current(operation)) {
         _finish();
         _say(VoiceMessage(voiceErrorText(_platformCode(error))));
+      }
+      return;
+    } on MissingPluginException {
+      if (_current(operation)) {
+        _finish();
+        _say(VoiceMessage(appL10n.chatVoiceMicrophoneFailed));
       }
       return;
     }
@@ -681,16 +784,24 @@ class VoiceInputController extends ChangeNotifier with WidgetsBindingObserver {
     _base = value;
     _baseTokens = controller is MentionTextController ? controller.tokens : const [];
     _draftText = value.text;
+    controller.addListener(_checkDraft);
     _anchorStart = value.selection.isValid ? value.selection.start : value.text.length;
     _anchorEnd = value.selection.isValid ? value.selection.end : value.text.length;
     _heard = '';
   }
 
+  void _checkDraft() {
+    // Editing away and back to the same text does not give ownership back.
+    if (input.text != _draftText) _draftText = null;
+  }
+
   void _writeDraft(TextEditingValue next, {String? inserted}) {
     final controller = input;
+    final changed = controller.text != next.text;
+    // Clearing the style notifies listeners while the old text is still there.
+    if (controller is MentionTextController) controller.provisional = TextRange.empty;
     _draftText = next.text;
     if (controller is MentionTextController) {
-      controller.provisional = TextRange.empty;
       controller.setDictationValue(
         next,
         _baseTokens,
@@ -699,6 +810,7 @@ class VoiceInputController extends ChangeNotifier with WidgetsBindingObserver {
     } else {
       controller.value = next;
     }
+    if (changed && _draftText == next.text) onDraftChanged?.call(next.text);
   }
 
   void _restoreDraft() {
@@ -707,20 +819,97 @@ class VoiceInputController extends ChangeNotifier with WidgetsBindingObserver {
     _writeDraft(base);
   }
 
+  void _restoreCapturedDraft(TextEditingValue base, List<MentionToken> baseTokens) {
+    final controller = input;
+    final changed = controller.text != base.text;
+    if (controller is MentionTextController) {
+      controller.provisional = TextRange.empty;
+      controller.setDictationValue(base, baseTokens, replacement: null);
+    } else {
+      controller.value = base;
+    }
+    if (changed && controller.text == base.text) onDraftChanged?.call(base.text);
+  }
+
+  Future<void>? _cancelBridgeIfNeeded() {
+    if (_awaitingHandoff) {
+      final pending = _lease.cleanup;
+      if (pending == null) return null;
+      return _cancelling ??= pending.whenComplete(() => _cancelling = null);
+    }
+    return _cancelling ??= _lease.cancel(bridge).whenComplete(() => _cancelling = null);
+  }
+
   bool get cancelling => _cancelling != null;
 
-  Future<void> cancel() {
-    if (_cancelling case final pending?) return pending;
-    if (!active) return Future<void>.value();
+  /// Pending bridge cancellation acknowledgement, if one is currently in flight.
+  Future<void>? get pendingCancel => _cancelling;
+
+  /// Cancels an active session from a build-phase callback (such as
+  /// [State.didUpdateWidget]): invalidates the session generation and releases
+  /// the microphone lease immediately so late events cannot land, while
+  /// deferring controller/notifier mutations until after the current frame.
+  Future<void>? cancelFromBuild({bool inputChanged = false}) {
+    if (!active) return _cancelling;
+    if (inputChanged) _draftText = null;
     if (_phase == VoicePhase.listening) Feel.moment(Haptic.micOff, Cue.micOff);
-    _restoreDraft();
-    final done = Future<void>.sync(bridge.cancel)
-        .catchError((Object _) {
-          // The bridge may already have detached.
-        })
-        .whenComplete(() => _cancelling = null);
-    _cancelling = done;
-    _finish();
+    final done = _cancelBridgeIfNeeded();
+    if (identical(_lease.owner, this)) _lease.owner = null;
+    final restoreBase = _base;
+    final restoreDraft = _draftText;
+    final restoreTokens = _baseTokens;
+    input.removeListener(_checkDraft);
+    _stopLive();
+    _liveShown = false;
+    final operation = ++_operation;
+    _holding = false;
+    _requestingPermission = false;
+    _awaitingHandoff = false;
+    _switching = false;
+    _target = null;
+    _cloudRun = null;
+    _runInputOwner = null;
+    _finalTimeout?.cancel();
+    _finalTimeout = null;
+    unawaited(_events?.cancel());
+    _events = null;
+    _base = null;
+    _baseTokens = const [];
+    _draftText = null;
+    _engine = null;
+    _phase = VoicePhase.idle;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (_disposed || _operation != operation) return;
+      try {
+        if (restoreBase != null && restoreDraft != null && input.text == restoreDraft) {
+          _restoreCapturedDraft(restoreBase, restoreTokens);
+        } else {
+          final mentions = input;
+          if (mentions is MentionTextController) {
+            mentions.provisional = TextRange.empty;
+          }
+        }
+      } finally {
+        if (!_disposed && _operation == operation) {
+          level.value = 0;
+          notifyListeners();
+        }
+      }
+    });
+    return done;
+  }
+
+  Future<void> cancel() {
+    if (!active) return _cancelling ?? Future<void>.value();
+    if (_phase == VoicePhase.listening) Feel.moment(Haptic.micOff, Cue.micOff);
+    final done = _cancelBridgeIfNeeded() ?? Future<void>.value();
+    // Avoid a second restore attempt inside _finish() if _restoreDraft() throws.
+    _liveShown = false;
+    try {
+      _restoreDraft();
+    } finally {
+      _finish();
+    }
     return done;
   }
 
@@ -821,6 +1010,8 @@ class VoiceInputController extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   void _finish() {
+    if (identical(_lease.owner, this)) _lease.owner = null;
+    input.removeListener(_checkDraft);
     _stopLive();
     // Not heard after all (failed, empty, too short): the draft goes back.
     if (_liveShown) _restoreDraft();
@@ -828,6 +1019,7 @@ class VoiceInputController extends ChangeNotifier with WidgetsBindingObserver {
     _operation++;
     _holding = false;
     _requestingPermission = false;
+    _awaitingHandoff = false;
     _switching = false;
     _target = null;
     _cloudRun = null;
@@ -836,16 +1028,19 @@ class VoiceInputController extends ChangeNotifier with WidgetsBindingObserver {
     _finalTimeout = null;
     unawaited(_events?.cancel());
     _events = null;
-    final mentions = input;
-    if (mentions is MentionTextController) {
-      mentions.provisional = TextRange.empty;
-    }
     _base = null;
     _baseTokens = const [];
     _draftText = null;
     _engine = null;
-    level.value = 0;
-    _setPhase(VoicePhase.idle);
+    try {
+      final mentions = input;
+      if (mentions is MentionTextController) {
+        mentions.provisional = TextRange.empty;
+      }
+    } finally {
+      level.value = 0;
+      _setPhase(VoicePhase.idle);
+    }
   }
 
   void _setPhase(VoicePhase phase) {
@@ -874,9 +1069,13 @@ class VoiceInputController extends ChangeNotifier with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    input.removeListener(_checkDraft);
     if (active) {
-      unawaited(bridge.cancel().catchError((_) {}));
+      if (identical(_lease.owner, this)) _lease.owner = null;
+      final pending = _cancelBridgeIfNeeded();
+      if (pending != null) unawaited(pending);
     }
+    _awaitingHandoff = false;
     _operation++;
     _disposed = true;
     _stopLive();

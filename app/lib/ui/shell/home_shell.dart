@@ -27,10 +27,12 @@ import '../../state/agent_backend_state.dart';
 import '../../state/sessions_state.dart' show currentSessionProvider;
 import '../bots/bot_alerts.dart';
 import '../common/fluid_bits.dart' show FluidFadeIn;
+import '../common/focus_hygiene.dart';
 import '../chat/agent_chat_screen.dart';
 import '../chat/chat_screen.dart';
 import '../chat/composer_toast.dart' show composerToastGap;
 import '../companion/social/social_invite_host.dart';
+import '../../state/edu_desk_theme.dart';
 import '../edu/edu_studio_tokens.dart' show EduStudioPalette, applyEduStudioTheme;
 import '../engine/engine_screen.dart';
 import '../engine/reset_outcome.dart';
@@ -125,14 +127,20 @@ class _HomeShellState extends ConsumerState<HomeShell> with TickerProviderStateM
   // widget tests) without DshApp already applying EduStudioPalette.
   ThemeData? _studioBaseTheme;
   ThemeData? _studioTheme;
+  EduDeskTheme? _deskTheme;
+  EduPaper? _paper;
 
   Widget _wrapStudioTheme(BuildContext context, bool edu, Widget child) {
     if (!edu) return child;
     final baseTheme = Theme.of(context);
     if (baseTheme.extension<EduStudioPalette>() != null) return child;
-    if (!identical(_studioBaseTheme, baseTheme) && _studioBaseTheme != baseTheme) {
+    final variant = ref.watch(eduDeskThemeProvider);
+    final paper = ref.watch(eduPaperProvider);
+    if (_paper != paper || _deskTheme != variant || _studioBaseTheme != baseTheme) {
+      _paper = paper;
+      _deskTheme = variant;
       _studioBaseTheme = baseTheme;
-      _studioTheme = applyEduStudioTheme(baseTheme);
+      _studioTheme = applyEduStudioTheme(baseTheme, variant: variant, paper: paper);
     }
     return Theme(data: _studioTheme!, child: child);
   }
@@ -176,12 +184,19 @@ class _HomeShellState extends ConsumerState<HomeShell> with TickerProviderStateM
   );
 
   void _slideOpen(AnimationController side) {
-    FocusManager.instance.primaryFocus?.unfocus();
+    dismissEditableFocus();
     side.animateTo(1, curve: AppMotion.glide, duration: AppMotion.of(context, AppMotion.emphasized));
   }
 
   void _slideClosed(AnimationController side) {
-    FocusManager.instance.primaryFocus?.unfocus();
+    if (!mounted) return;
+    // Delayed drawer closes from route pushes run after the new page is already
+    // on top: snap behind it instead of disturbing the pushed route's focus.
+    if (ModalRoute.of(context)?.isCurrent == false) {
+      side.value = 0;
+      return;
+    }
+    dismissEditableFocus();
     side.animateBack(0, curve: AppMotion.glide, duration: AppMotion.of(context, AppMotion.standard));
   }
 
@@ -227,7 +242,7 @@ class _HomeShellState extends ConsumerState<HomeShell> with TickerProviderStateM
 
   void _onDragStart(AnimationController side) {
     side.stop();
-    FocusManager.instance.primaryFocus?.unfocus();
+    dismissEditableFocus();
   }
 
   /// [opening]: pixels towards fully open.
@@ -262,6 +277,7 @@ class _HomeShellState extends ConsumerState<HomeShell> with TickerProviderStateM
   }
 
   void _openDestination(DrawerDestination destination) {
+    dismissEditableFocus();
     final page = switch (destination) {
       // The active host's DSH Web, as every other 网页版 entry opens it.
       DrawerDestination.web => null,
@@ -404,6 +420,7 @@ class _HomeShellState extends ConsumerState<HomeShell> with TickerProviderStateM
                     children: [
                       ..._backgroundHosts(suppressFloatingNotices: splitActive),
                       DesktopFrame(
+                        searchInHeader: edu && !external && !splitActive && sessionId == null,
                         chat: chat,
                         panel: splitActive || edu
                             ? null
