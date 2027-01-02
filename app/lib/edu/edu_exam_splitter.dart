@@ -264,6 +264,14 @@ final RegExp _kAnswerLabel = RegExp(
   caseSensitive: false,
 );
 
+// In a dedicated choice column layout the prompt can start with an
+// instruction ending in "answer:". Only skip that prefix, never a later key.
+final RegExp _kChoiceTableInstruction = RegExp(
+  r'^(?:(?:请(?:你)?\s*)?(?:选择|选出|找出)\s*(?:正确的?)?答案|'
+  r'(?:please\s+)?(?:choose|select|pick)\s+(?:the\s+)?(?:correct\s+)?answer)\s*[:：]\s*',
+  caseSensitive: false,
+);
+
 final RegExp _kParenthesizedInlineAnswerInner = RegExp(
   r'^(?:参考答案|正确答案|标准答案|答案|答|answer|ans)(?:\s*[:：]\s*|\s+)(.+)$',
   caseSensitive: false,
@@ -802,7 +810,9 @@ List<EduParsedQuestion> _splitSegments(
       return;
     }
 
-    final ansMarker = _kAnswerLabel.firstMatch(row);
+    final choiceTable = table?.optionCols.isNotEmpty == true;
+    final keyStart = choiceTable ? _kChoiceTableInstruction.matchAsPrefix(row)?.end ?? 0 : 0;
+    final ansMarker = _kAnswerLabel.allMatches(row, keyStart).firstOrNull;
     if (ansMarker != null) {
       if (ansMarker.start > 0) {
         appendToCurrent(row.substring(0, ansMarker.start).trim());
@@ -842,9 +852,7 @@ List<EduParsedQuestion> _splitSegments(
 
     // In a choice table, labels such as "(A)" in the prompt are part of
     // the question. Only the dedicated columns define the options.
-    final optionMatches = table?.optionCols.isNotEmpty == true
-        ? const <RegExpMatch>[]
-        : _kOptionToken.allMatches(row).toList();
+    final optionMatches = choiceTable ? const <RegExpMatch>[] : _kOptionToken.allMatches(row).toList();
     if (optionMatches.isNotEmpty) {
       final prefix = row.substring(0, optionMatches.first.start).trim();
       if (prefix.isNotEmpty) appendToCurrent(prefix);

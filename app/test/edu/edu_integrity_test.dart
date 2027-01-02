@@ -166,6 +166,24 @@ void main() {
     }
   });
 
+  test('choice tables keep instructions asking the student to select the correct answer', () {
+    for (final delimiter in [',', '\t']) {
+      const stem = '请选择正确答案：2 + 2 等于几？';
+      const english = 'Choose the correct answer: What is 2 + 2?';
+      const source = '题目,A,B,答案\n$stem,3,4,B\n$stem（答案：B）,3,4,\n$english Answer: B,3,4,';
+      final questions = EduMaterialIntakePipeline.analyze(
+        fileName: delimiter == ',' ? '练习.csv' : '练习.tsv',
+        rawText: source.replaceAll(',', delimiter),
+      ).questions;
+      expect(questions.map((q) => q.stem), [stem, stem, english]);
+      for (final question in questions) {
+        expect(question.buildStudentPrompt(), '${question.stem}\nA. 3\nB. 4');
+        expect(question.checkAnswer('B'), isTrue);
+        expect(question.checkAnswer('A'), isFalse);
+      }
+    }
+  });
+
   test('unparsed quoted answer tables stay hidden, including their raw rows', () {
     const source = '"题目","答案","解析"\n"最大行星？","木星","气态巨行星"';
     final result = redactMaterialPages(const [EduSourcePageRecord(pageNumber: 1, text: source)], const []);
