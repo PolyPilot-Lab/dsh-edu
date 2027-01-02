@@ -1,5 +1,7 @@
 import 'package:dsh_app/board/edu_board_model.dart';
 import 'package:dsh_app/feel/feel.dart';
+import 'package:dsh_app/speech/read_aloud.dart';
+import 'package:dsh_app/ui/board/edu_board_card.dart';
 import 'package:dsh_app/ui/board/edu_board_labs.dart';
 import 'package:dsh_app/ui/theme/theme.dart';
 import 'package:flutter/material.dart';
@@ -145,6 +147,60 @@ void main() {
         expect(((c.decoration as BoxDecoration).border as Border).top.color, Colors.transparent);
       }
       expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('a same-ID vector edit replaces stale coefficients but a stream reparse keeps the learner edit', (
+      tester,
+    ) async {
+      Future<void> replace(int? coefficient) async {
+        final doc = parseEduBoardMap({
+          'id': 'b',
+          'steps': [
+            {
+              'id': 's',
+              'body': '观察向量',
+              'lab': {
+                'type': 'vector_plane',
+                'vectors': [
+                  {'name': 'v', 'x': 1, 'y': 1},
+                ],
+                if (coefficient != null)
+                  'combo': [
+                    {'of': 'v', 'by': coefficient},
+                  ],
+              },
+            },
+          ],
+        })!;
+        await tester.pumpWidget(
+          _wrap(
+            EduBoardCard(
+              boardId: doc.id,
+              step: doc.steps.single,
+              active: true,
+              readingPhase: ReadAloudPhase.idle,
+              onSelect: () {},
+              onReadStep: () {},
+            ),
+          ),
+        );
+        expect(tester.takeException(), isNull);
+      }
+
+      final slider = find.byType(Slider);
+      await replace(null);
+      expect(slider, findsNothing);
+      await replace(2);
+      expect(tester.widget<Slider>(slider).value, 2);
+      await tester.tap(slider);
+      await tester.pump();
+      expect(tester.widget<Slider>(slider).value, 0);
+      await replace(2);
+      expect(tester.widget<Slider>(slider).value, 0);
+      await replace(-1);
+      expect(tester.widget<Slider>(slider).value, -1);
+      await replace(null);
+      expect(slider, findsNothing);
     });
 
     testWidgets('VectorPlaneLab highlights combo readout while dragging coefficient slider and returns cleanly to rest', (
