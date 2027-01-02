@@ -192,7 +192,7 @@ bash tooling/desktop/macos/build-client.sh
 
 ## 已知边界与风险提示
 
-- **预发布与签名说明**：当前公开版本（`v0.5.0-alpha`）为早期预发布版，升级前建议备份重要学习记录并按 `SHA256SUMS.txt` 校验安装包；Android `arm64-v8a` 包使用 **Android Debug** 签名（仅供侧载测试，不同签名的已有安装无法直接覆盖），macOS Apple Silicon 包使用本地 **ad-hoc** 签名且未经 Apple 公证（首次打开可能触发 Gatekeeper 提示）。
+- **预发布与签名说明**　当前预发布版 [v0.6.0-alpha](https://github.com/PolyPilot-Lab/dsh-edu/releases/tag/v0.6.0-alpha) 需手动下载安装。升级前请备份重要学习记录，并按 `SHA256SUMS.txt` 校验安装包。Android `arm64-v8a` 包使用 **Android Debug** 签名（仅供侧载测试，不同签名的已有安装无法直接覆盖），macOS Apple Silicon 包使用本地 **ad-hoc** 签名且未经 Apple 公证（首次打开可能触发 Gatekeeper 提示）。
 - **分发渠道限制**：Android 端沿用 `targetSdk = 28` 以便在本机私有目录运行内置运行时，因此仅支持侧载 APK 安装，无法直接上架 Google Play；iOS 需自签 IPA，鸿蒙需旁加载 HAP。
 - DSH 引擎、资料提取、数学等价校验与学习账本在本机运行。**AI 讲解、手写批改与变式出题需要联网**，所选模型服务会收到你发送的内容，并可能按用量计费。
 - **Edge TTS 依赖外部接口**：Edge TTS 依赖微软非公开 Read Aloud WebSocket 接口，需联网且可能受限流或协议调整影响；异常时会自动降级至系统内置 TTS（词级同步自动退化为比例平滑节奏）。
