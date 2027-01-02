@@ -1,7 +1,9 @@
 import 'package:dsh_app/edu/edu_bookshelf_model.dart';
 import 'package:dsh_app/edu/edu_exam_splitter.dart';
 import 'package:dsh_app/state/study_ledger_state.dart';
+import 'package:dsh_app/ui/common/edge_fade.dart';
 import 'package:dsh_app/ui/edu/edu_sprint_setup_sheet.dart';
+import 'package:dsh_app/ui/theme/app_icons.dart';
 import 'package:dsh_app/ui/theme/theme.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -53,6 +55,8 @@ void main() {
 
   group('formatEduReviewDurationLabel & buildEduReviewFallbackPrompt', () {
     test('formats all 6 real review durations naturally and writes formal fallback prompts', () {
+      expect(kEduExamReviewDurations.map((d) => d.minutes).toList(), [30, 120, 360, 1440, 2880, 10080]);
+      expect(kEduExamReviewDurations.map((d) => d.label).toList(), ['30 分钟', '2 小时', '6 小时', '1 天', '2 天', '1 周']);
       expect(formatEduReviewDurationLabel(30), '30 分钟');
       expect(formatEduReviewDurationLabel(120), '2 小时');
       expect(formatEduReviewDurationLabel(360), '6 小时');
@@ -218,7 +222,7 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Exact 6 tiers present; old 15/60 and 3-min micro-retest absent.
+      // Exact 6 tiers present; old 15/60, 3-min micro-retest, and verbose filler prose absent.
       expect(find.text('30 分钟'), findsOneWidget);
       expect(find.text('2 小时'), findsOneWidget);
       expect(find.text('6 小时'), findsOneWidget);
@@ -229,8 +233,26 @@ void main() {
       expect(find.byKey(const ValueKey('edu-sprint-duration-60')), findsNothing);
       expect(find.textContaining('3 分钟'), findsNothing);
       expect(find.textContaining('时间盒'), findsNothing);
+      expect(find.text('选择复习时长或复习周期'), findsNothing);
+      expect(find.text('周期'), findsNothing);
+      expect(find.text('复习周期'), findsNothing);
+      expect(find.textContaining('说明：'), findsNothing);
+      expect(find.textContaining('遮答案逐题练习'), findsNothing);
+      expect(find.textContaining('单次集中练习'), findsNothing);
+      expect(find.textContaining('覆盖重点章节'), findsNothing);
+      expect(find.textContaining('间隔复测'), findsNothing);
+      expect(find.byIcon(AppIcons.commandTimeout), findsNothing);
+      expect(find.byType(HorizontalEdgeFade), findsOneWidget);
 
       expect(find.text('人工智能 · 考前复习'), findsOneWidget);
+      expect(find.text('6 题 · 待练 1 · 到期 1'), findsOneWidget);
+
+      // All 6 duration cards share identical height in the with-questions state.
+      final withQHeights = [
+        for (final preset in kEduExamReviewDurations)
+          tester.getSize(find.byKey(ValueKey('edu-sprint-duration-${preset.minutes}'))).height,
+      ];
+      expect(withQHeights.toSet(), hasLength(1));
 
       // Switch to 高数 / 线代 and verify planned counts update.
       await tester.tap(find.byKey(const ValueKey('edu-sprint-subject-subj-math')));
@@ -248,11 +270,18 @@ void main() {
       expect(choices.map((c) => c.minutes).toList(), [30, 120, 360, 1440, 2880, 10080]);
       expect(choices.every((c) => c.subject?.id == 'subj-math'), isTrue);
 
-      // Switch to 0-question subject and verify clear empty-state notice + selectable duration.
+      // Switch to 0-question subject and verify concise single-line empty guidance without callout repetition.
       await tester.tap(find.byKey(const ValueKey('edu-sprint-subject-subj-empty')));
       await tester.pumpAndSettle();
-      expect(find.byKey(const ValueKey('edu-sprint-empty-notice')), findsOneWidget);
-      expect(find.textContaining('「大学物理」暂无已拆出题目'), findsOneWidget);
+      expect(find.byKey(const ValueKey('edu-sprint-empty-notice')), findsNothing);
+      expect(find.text('暂无题目，选时长直接开始'), findsOneWidget);
+
+      // All 6 duration cards also share identical height in the 0-question state (no row-2 gap).
+      final emptyHeights = [
+        for (final preset in kEduExamReviewDurations)
+          tester.getSize(find.byKey(ValueKey('edu-sprint-duration-${preset.minutes}'))).height,
+      ];
+      expect(emptyHeights.toSet(), hasLength(1));
 
       await tester.ensureVisible(find.byKey(const ValueKey('edu-sprint-duration-10080')));
       await tester.tap(find.byKey(const ValueKey('edu-sprint-duration-10080')));
@@ -278,7 +307,8 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(find.text('考前复习'), findsOneWidget);
-      expect(find.byKey(const ValueKey('edu-sprint-empty-notice')), findsOneWidget);
+      expect(find.text('暂无题库，选时长直接开始'), findsOneWidget);
+      expect(find.byKey(const ValueKey('edu-sprint-empty-notice')), findsNothing);
       await tester.tap(find.byKey(const ValueKey('edu-sprint-duration-120')));
       await tester.pump();
       expect(emptyChoice?.subject, isNull);
@@ -308,6 +338,30 @@ void main() {
           expect(tester.takeException(), isNull, reason: 'Overflow at width=$width brightness=$brightness');
         }
       }
+      await tester.binding.setSurfaceSize(const Size(320, 760));
+      EduSprintSetupChoice? narrowChoice;
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: withTestFonts(buildLightTheme()),
+          home: Scaffold(
+            body: EduSprintSetupSheet(
+              options: options,
+              initialSubjectId: 'subj-ai',
+              onSelected: (c) => narrowChoice = c,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final trailingPill = find.byKey(const ValueKey('edu-sprint-subject-subj-empty'));
+      await tester.ensureVisible(trailingPill);
+      await tester.pumpAndSettle();
+      await tester.tap(trailingPill);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('edu-sprint-duration-30')));
+      await tester.pump();
+      expect(narrowChoice?.subject?.id, 'subj-empty');
+      expect(narrowChoice?.minutes, 30);
       await tester.binding.setSurfaceSize(null);
     });
   });
