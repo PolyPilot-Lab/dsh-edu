@@ -310,10 +310,10 @@ class _EduFeynmanSheetState extends State<EduFeynmanSheet> {
     final guardrailInk = assisted ? palette.onAmberContainer : palette.onMasteryContainer;
     final guardrailIcon = assisted ? AppIcons.warning : AppIcons.verified;
     final guardrailText = switch (cpState) {
-      EduFeynmanCheckpointState(peeked: true) => '已查看板书，本步取消独立分',
-      EduFeynmanCheckpointState(hasBoundaryHint: true) => '已用条件提示，本步取消独立分',
-      EduFeynmanCheckpointState(hasConceptHint: true) => '已用概念提示，本步取消独立分',
-      _ => compact ? '独立讲解计分' : '不看板书和提示可得独立分',
+      EduFeynmanCheckpointState(peeked: true) => '看过原板书 · 不算独立',
+      EduFeynmanCheckpointState(hasBoundaryHint: true) => '看过条件提示 · 不算独立',
+      EduFeynmanCheckpointState(hasConceptHint: true) => '看过概念提示 · 不算独立',
+      _ => compact ? '合书独立讲' : '合书自讲 · 独立计分',
     };
 
     return Padding(
@@ -539,7 +539,13 @@ class _EduFeynmanSheetState extends State<EduFeynmanSheet> {
     bool refExpanded,
   ) {
     final textTheme = Theme.of(context).textTheme;
-    final peekToggleLabel = refExpanded ? '收起原板书' : (cpState.peeked ? '再次查看原板书' : '查看原板书（取消本步独立分）');
+    final peekToggleLabel = refExpanded ? '收起原板书（已看）' : (cpState.peeked ? '展开原板书（已看）' : '查看原板书（不算独立）');
+    final showPeekWarning = refExpanded || cpState.peeked;
+    final refHeaderText = refExpanded
+        ? '原板书已展开，这一步不算独立讲透'
+        : cpState.peeked
+        ? '原板书已收起（已看过，这一步不算独立讲透）'
+        : '先合书，用自己的话讲一遍';
 
     return Container(
       decoration: BoxDecoration(
@@ -584,10 +590,10 @@ class _EduFeynmanSheetState extends State<EduFeynmanSheet> {
             width: double.infinity,
             padding: const EdgeInsets.all(AppSpace.md),
             decoration: BoxDecoration(
-              color: refExpanded ? palette.amberContainer.withValues(alpha: 0.42) : palette.codeWellBg,
+              color: showPeekWarning ? palette.amberContainer.withValues(alpha: 0.42) : palette.codeWellBg,
               borderRadius: AppShape.radiusSm,
               border: Border.all(
-                color: refExpanded ? palette.amber.withValues(alpha: 0.55) : palette.codeWellBorder,
+                color: showPeekWarning ? palette.amber.withValues(alpha: 0.55) : palette.codeWellBorder,
                 width: 0.75,
               ),
             ),
@@ -597,16 +603,16 @@ class _EduFeynmanSheetState extends State<EduFeynmanSheet> {
                 Row(
                   children: [
                     Icon(
-                      refExpanded ? AppIcons.showSecret : AppIcons.lock,
+                      refExpanded ? AppIcons.showSecret : (cpState.peeked ? AppIcons.warning : AppIcons.lock),
                       size: 15,
-                      color: refExpanded ? palette.onAmberContainer : palette.inkSecondary,
+                      color: showPeekWarning ? palette.onAmberContainer : palette.inkSecondary,
                     ),
                     const SizedBox(width: 6),
                     Expanded(
                       child: Text(
-                        refExpanded ? '原板书' : '请用自己的话讲解这一步',
+                        refHeaderText,
                         style: textTheme.labelMedium?.copyWith(
-                          color: refExpanded ? palette.onAmberContainer : palette.inkSecondary,
+                          color: showPeekWarning ? palette.onAmberContainer : palette.inkSecondary,
                           fontWeight: FontWeight.w600,
                         ),
                       ),
@@ -809,7 +815,7 @@ class _EduFeynmanSheetState extends State<EduFeynmanSheet> {
     final badgeInk = passed ? palette.onMasteryContainer : palette.onAmberContainer;
     final statusLabel = switch (score) {
       EduFeynmanRubricScore(passedIndependently: true) => '独立讲透',
-      _ when score.flags.contains(EduFeynmanDiagnosticFlag.peekedReference) => '已看板书，不计独立分',
+      _ when score.flags.contains(EduFeynmanDiagnosticFlag.peekedReference) => '已看板书 · 非独立',
       _ when score.flags.any((flag) => flag.isHint) => '已用提示，不计独立分',
       _ => '待补强',
     };
@@ -1002,7 +1008,7 @@ class _EduFeynmanSheetState extends State<EduFeynmanSheet> {
                     border: report.peekedCount > 0 ? palette.amber : palette.hairline,
                     foreground: report.peekedCount > 0 ? palette.onAmberContainer : palette.inkSecondary,
                     icon: report.peekedCount > 0 ? AppIcons.warning : AppIcons.lock,
-                    label: '查看板书 ${report.peekedCount} 关',
+                    label: '看过板书 ${report.peekedCount} 关',
                   ),
                 ],
               ),
