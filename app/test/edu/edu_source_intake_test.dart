@@ -150,7 +150,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(revealCount, 1);
-      expect(find.text('已记为已看'), findsOneWidget);
+      expect(find.text('已看'), findsOneWidget);
       expect(find.textContaining('辅助函数构造'), findsOneWidget);
 
       // Re-hiding and revealing again must not double-count the guardrail callback.
@@ -280,8 +280,8 @@ void main() {
       await tester.tap(find.text('导入资料'));
       await tester.pumpAndSettle();
 
-      expect(find.text('卷子/课件'), findsOneWidget);
-      expect(find.text('拍照/选图'), findsOneWidget);
+      expect(find.text('文件'), findsOneWidget);
+      expect(find.text('图片'), findsOneWidget);
       expect(find.text('粘贴题目'), findsOneWidget);
       expect(tester.takeException(), isNull);
 
@@ -296,7 +296,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(analyzeCalls, greaterThanOrEqualTo(1));
-      expect(find.text('共 2 页 · 识别 4 题'), findsOneWidget);
+      expect(find.text('共 2 页，识别 4 题'), findsOneWidget);
       expect(find.text('答案已自动遮挡'), findsOneWidget);
       expect(find.text('设随机变量 X ~ N(0, 1)，求 P(|X| < 1.96)。'), findsOneWidget);
       expect(find.text('检测到卷末附带参考答案，已自动遮挡。'), findsOneWidget);
@@ -307,7 +307,7 @@ void main() {
       await tester.pumpAndSettle();
 
       // Launch masked practice mode.
-      await tester.tap(find.text('遮答案先试做'));
+      await tester.tap(find.text('隐藏答案练习'));
       await tester.pumpAndSettle();
 
       expect(result, isNotNull);
@@ -352,23 +352,23 @@ void main() {
       await tester.pumpAndSettle();
 
       // Trigger file pick.
-      await tester.tap(find.text('点击选择试卷或课件文件'));
+      await tester.tap(find.text('选择试卷或讲义'));
       await tester.pumpAndSettle();
 
       expect(find.text('公司法案例讲义.pdf'), findsOneWidget);
-      expect(find.text('共 12 页 · 识别 3 题'), findsOneWidget);
+      expect(find.text('共 12 页，识别 3 题'), findsOneWidget);
       expect(find.text('答案已自动遮挡'), findsOneWidget);
       expect(find.textContaining('甲公司股东抽逃出资'), findsOneWidget);
 
       // Add a brand-new custom subject.
-      await tester.tap(find.text('新建学科'));
+      await tester.tap(find.text('新建科目'));
       await tester.pumpAndSettle();
       await tester.enterText(find.byKey(const ValueKey('edu_intake_custom_subject_field')), '公司法');
-      await tester.tap(find.text('确定'));
+      await tester.tap(find.text('添加科目'));
       await tester.pumpAndSettle();
 
       // Launch whiteboard lecture mode.
-      await tester.tap(find.text('直接上白板讲'));
+      await tester.tap(find.text('白板讲解'));
       await tester.pumpAndSettle();
 
       expect(result, isNotNull);
@@ -406,14 +406,14 @@ void main() {
       await tester.tap(find.text('拍题导入'));
       await tester.pumpAndSettle();
 
-      // Tapping 拍照/选图 immediately triggers onPickPhoto when no photo is attached yet.
-      await tester.tap(find.text('拍照/选图'));
+      // Tapping 拍照选图 immediately triggers onPickPhoto when no photo is attached yet.
+      await tester.tap(find.text('图片'));
       await tester.pumpAndSettle();
 
       expect(find.text('exam_q1.jpg'), findsOneWidget);
       expect(find.text('答案已自动遮挡'), findsOneWidget);
 
-      await tester.tap(find.text('只查原页'));
+      await tester.tap(find.text('查看原页'));
       await tester.pumpAndSettle();
 
       expect(result, isNotNull);
@@ -453,7 +453,7 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.text('共 1 页 · 识别 2 题'), findsOneWidget);
+      expect(find.text('共 1 页，识别 2 题'), findsOneWidget);
       expect(find.text('答案已自动遮挡'), findsOneWidget);
       // Question #1 preview shows the stem only, not the pasted reference answer.
       expect(find.text('1. 求极限 lim(x->0) (sin x)/x 的值。'), findsOneWidget);
@@ -494,7 +494,7 @@ void main() {
 
       // Launch button should be disabled when no file/photo/text is provided.
       final practiceBtn = tester.widget<FilledButton>(
-        find.ancestor(of: find.text('遮答案先试做'), matching: find.byType(FilledButton)),
+        find.ancestor(of: find.text('隐藏答案练习'), matching: find.byType(FilledButton)),
       );
       expect(practiceBtn.onPressed, isNull);
       expect(result, isNull);
@@ -531,8 +531,8 @@ void main() {
 
       // Same unified upload tabs are immediately available on the Create Subject sheet.
       expect(find.text('新建科目'), findsOneWidget);
-      expect(find.text('卷子/课件'), findsOneWidget);
-      expect(find.text('拍照/选图'), findsOneWidget);
+      expect(find.text('文件'), findsOneWidget);
+      expect(find.text('图片'), findsOneWidget);
       expect(find.text('粘贴题目'), findsOneWidget);
 
       // Primary action is disabled until a subject name is entered.
@@ -599,13 +599,13 @@ void main() {
       await tester.pumpAndSettle();
 
       // Upload a file directly inside the Create Subject sheet.
-      await tester.tap(find.text('点击选择试卷或课件文件'));
+      await tester.tap(find.text('选择试卷或讲义'));
       await tester.pumpAndSettle();
 
       expect(find.text('电磁学期末卷.pdf'), findsOneWidget);
-      expect(find.text('共 6 页 · 识别 5 题'), findsOneWidget);
-      expect(find.text('遮答案先试做'), findsOneWidget);
-      expect(find.text('直接上白板讲'), findsOneWidget);
+      expect(find.text('共 6 页，识别 5 题'), findsOneWidget);
+      expect(find.text('隐藏答案练习'), findsOneWidget);
+      expect(find.text('白板讲解'), findsOneWidget);
 
       // Removing the uploaded file switches the action bar cleanly back to 创建科目.
       await tester.tap(find.text('移除'));
@@ -613,9 +613,9 @@ void main() {
       expect(find.byKey(const ValueKey('edu_intake_create_subject_only')), findsOneWidget);
 
       // Re-attach and launch whiteboard lecture.
-      await tester.tap(find.text('点击选择试卷或课件文件'));
+      await tester.tap(find.text('选择试卷或讲义'));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('直接上白板讲'));
+      await tester.tap(find.text('白板讲解'));
       await tester.pumpAndSettle();
 
       expect(result, isNotNull);

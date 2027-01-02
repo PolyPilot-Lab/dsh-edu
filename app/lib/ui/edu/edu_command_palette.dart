@@ -1000,6 +1000,7 @@ Future<void> showEduCheatSheetPreviewSheet(
   return showModalBottomSheet<void>(
     context: context,
     isScrollControlled: true,
+    showDragHandle: false,
     useSafeArea: true,
     builder: (sheetContext) {
       final size = MediaQuery.sizeOf(sheetContext);

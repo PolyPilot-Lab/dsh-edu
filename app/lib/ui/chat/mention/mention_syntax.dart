@@ -101,6 +101,7 @@ abstract final class SkillBadgeLabels {
     'edu-practice',
     'edu-board',
     'edu-source',
+    'edu-finals',
     'dsh-go-ui',
     'dsh-go-plugin',
     'dsh-go-guide',

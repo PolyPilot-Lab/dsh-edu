@@ -10,12 +10,15 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../desktop/platform.dart';
 import '../../themes/theme_pack.dart';
 import '../../wallpaper/clip_texture.dart';
 import '../../wallpaper/wallpaper_frames.dart';
 import '../../wallpaper/wallpaper_render.dart' show WallpaperBake;
 import '../common/progressive_blur.dart';
 import 'backdrop_frame.dart';
+import 'bamboo_shadow.dart';
+import 'glow_motion.dart';
 import 'motion.dart';
 import 'surfaces.dart';
 import 'theme_style.dart';
@@ -57,7 +60,71 @@ class AppBackdrop extends StatefulWidget {
   State<AppBackdrop> createState() => _AppBackdropState();
 }
 
-class _AppBackdropState extends State<AppBackdrop> {
+class _AppBackdropState extends State<AppBackdrop> with SingleTickerProviderStateMixin {
+  static int _bambooConsumers = 0;
+
+  // Drive the full canvas and its veils from the same phase. Only the painters
+  // listen to this controller, so moving the light never rebuilds chat.
+  GlowMotion? _drift;
+  ImageStream? _bambooStream;
+  ImageInfo? _bamboo;
+  late final _bambooListener = ImageStreamListener((image, synchronous) {
+    final previous = _bamboo?.image;
+    if (previous != null && !image.image.isCloneOf(previous)) BambooShadow.evict(previous);
+    _bamboo?.dispose();
+    _bamboo = image;
+    if (!synchronous) setState(() {});
+  });
+
+  void _syncPhoto(bool enabled) {
+    if (enabled && _bambooStream == null) {
+      _bambooStream = const ExactAssetImage('assets/desk/bamboo.jpg').resolve(createLocalImageConfiguration(context))
+        ..addListener(_bambooListener);
+      _bambooConsumers++;
+    } else if (!enabled && _bambooStream != null) {
+      _bambooStream!.removeListener(_bambooListener);
+      _bambooStream = null;
+      _bamboo?.dispose();
+      _bamboo = null;
+      _bambooConsumers = math.max(0, _bambooConsumers - 1);
+      if (_bambooConsumers == 0) BambooShadow.clearCache();
+    }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _syncDrift();
+  }
+
+  @override
+  void didUpdateWidget(AppBackdrop oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.glow != oldWidget.glow || widget.picture != oldWidget.picture) _syncDrift();
+  }
+
+  void _syncDrift() {
+    final style = DshThemeStyle.of(context);
+    _syncPhoto(widget.glow && widget.picture == null && style.pack == null && style.bambooLight != null);
+    final enabled =
+        widget.glow &&
+        widget.picture == null &&
+        style.pack == null &&
+        style.animateGlow &&
+        !AppMotion.reduced(context) &&
+        TickerMode.valuesOf(context).enabled;
+    if (!enabled) {
+      _drift?.setActive(false);
+      return;
+    }
+    // Keep continuous ambient drift limited to desktop Impeller; touch/stylus
+    // tablets and Skia backends stay idle until a pointer actually hovers,
+    // avoiding continuous 120 Hz full-screen backdrop repaints.
+    final ambientDrift = isDesktop && ui.ImageFilter.isShaderFilterSupported;
+    final drift = _drift ??= GlowMotion(vsync: this, seconds: 18, ambientDrift: ambientDrift);
+    drift.setActive(true, ambientDrift: ambientDrift);
+  }
+
   /// The theme pack's picture as this page shows it, once a pack has had one.
   _PackShown? _shown;
 
@@ -69,6 +136,8 @@ class _AppBackdropState extends State<AppBackdrop> {
 
   @override
   void dispose() {
+    _syncPhoto(false);
+    _drift?.dispose();
     _shown?.dispose();
     super.dispose();
   }
@@ -96,7 +165,10 @@ class _AppBackdropState extends State<AppBackdrop> {
       shown.show(key, key == null ? null : _container(), watched: key == null || TickerMode.valuesOf(context).enabled);
       pack = pack?.showing(shown);
     }
+    final drift = _drift?.isEnabled == true ? _drift : null;
     return _BackdropScope(
+      bamboo: _bamboo?.image,
+      drift: drift,
       picture: picture,
       pack: pack,
       child: Stack(
@@ -109,6 +181,9 @@ class _AppBackdropState extends State<AppBackdrop> {
                   painter: _BackdropPainter(
                     top: s.backdropTop,
                     bottom: s.backdropBottom,
+                    drift: drift,
+                    bamboo: _bamboo?.image,
+                    bambooLight: widget.glow ? DshThemeStyle.of(context).bambooLight : null,
                     glowPrimary: widget.glow ? s.glowPrimary : null,
                     glowSecondary: widget.glow ? s.glowSecondary : null,
                     picture: picture,
@@ -132,7 +207,7 @@ class _AppBackdropState extends State<AppBackdrop> {
                 ),
               ),
             ),
-          Material(type: MaterialType.transparency, child: widget.child),
+          GlowMotion.track(drift, Material(type: MaterialType.transparency, child: widget.child)),
         ],
       ),
     );
@@ -452,7 +527,18 @@ class _PackLook {
   static _PackLook? of(BuildContext context) {
     final style = DshThemeStyle.of(context);
     final pack = style.pack;
-    if (pack == null) return null;
+    if (pack == null) {
+      final grain = style.backdropGrain;
+      if (grain == null) return null;
+      return _PackLook(
+        glow: ThemeGlowLayout.center,
+        gradient: ThemeBackdropGradient.radial,
+        pattern: ThemeBackdropPattern.grain,
+        ink: grain,
+        pitch: 0.75,
+        pixelRatio: MediaQuery.maybeDevicePixelRatioOf(context) ?? 1.0,
+      );
+    }
     final s = pack.surfaces;
     final file = s.backdropImage;
     final folder = pack.folderPath;
@@ -798,6 +884,16 @@ class _PackShown extends ChangeNotifier {
   }
 }
 
+/// Shares the backdrop's cached noise tile with translucent panels.
+void paintSurfaceGrain(Canvas canvas, Rect rect, double density, Color tint) {
+  canvas.drawRect(
+    rect,
+    Paint()
+      ..shader = _PatternTiles.shader(ThemeBackdropPattern.grain, math.max(1, (density * 0.75).round()), density)
+      ..colorFilter = ColorFilter.mode(tint, BlendMode.srcIn),
+  );
+}
+
 /// The tiles the textures are filled with: white on clear, a period (or a patch of grain)
 /// each, tinted as they are drawn so a theme fading between two inks makes no new ones. Made
 /// where one is first painted, once per texture, period and screen density, so a texture is
@@ -937,7 +1033,16 @@ abstract final class _PatternTiles {
 
 /// What the nearest [AppBackdrop] paints, for the [BackdropVeil]s over it.
 class _BackdropScope extends InheritedWidget {
-  const _BackdropScope({required this.picture, required this.pack, required super.child});
+  const _BackdropScope({
+    required this.picture,
+    required this.pack,
+    required this.drift,
+    required this.bamboo,
+    required super.child,
+  });
+
+  final ui.Image? bamboo;
+  final GlowMotion? drift;
 
   final BackdropPicture? picture;
   final _PackLook? pack;
@@ -945,7 +1050,8 @@ class _BackdropScope extends InheritedWidget {
   static _BackdropScope? of(BuildContext context) => context.dependOnInheritedWidgetOfExactType<_BackdropScope>();
 
   @override
-  bool updateShouldNotify(_BackdropScope old) => old.picture != picture || old.pack != pack;
+  bool updateShouldNotify(_BackdropScope old) =>
+      old.bamboo != bamboo || old.picture != picture || old.pack != pack || old.drift != drift;
 }
 
 /// [AppBackdrop] 的一角:同一张背景,只画底部 [solidHeight] + [feather] 这一条,
@@ -1030,6 +1136,9 @@ class BackdropVeil extends StatelessWidget {
         backdrop: _BackdropPainter(
           top: s.backdropTop,
           bottom: s.backdropBottom,
+          drift: glow ? scope?.drift : null,
+          bamboo: scope?.bamboo,
+          bambooLight: glow ? DshThemeStyle.of(context).bambooLight : null,
           glowPrimary: glow ? s.glowPrimary : null,
           glowSecondary: glow ? s.glowSecondary : null,
           area: area,
@@ -1338,6 +1447,13 @@ class _VeilPainter extends CustomPainter {
     final rect = fromTop
         ? Rect.fromLTWH(0, 0, size.width, band)
         : Rect.fromLTWH(0, size.height - band, size.width, band);
+    if (f <= 0) {
+      canvas.save();
+      canvas.clipRect(rect);
+      backdrop.paintRegion(canvas, size, rect);
+      canvas.restore();
+      return;
+    }
     final fade = (f / band).clamp(0.0, 1.0);
     // Eased ramp: a linear one reads as a crease at both ends.
     final samples = f > 16 ? 16 : 8;
@@ -1359,7 +1475,6 @@ class _VeilPainter extends CustomPainter {
     }
 
     canvas.saveLayer(rect, Paint());
-    if (f <= 0) canvas.clipRect(rect);
     // Paint only the veil band of the backdrop so live animated blurs filter the strip, not the whole screen.
     backdrop.paintRegion(canvas, size, rect);
     // Cover the entire subpass (including any rounded-out fractional edge) with
@@ -1393,6 +1508,9 @@ class _BackdropPainter extends CustomPainter {
     required Color bottom,
     Color? glowPrimary,
     Color? glowSecondary,
+    Color? bambooLight,
+    ui.Image? bamboo,
+    GlowMotion? drift,
     Size? area,
     Offset origin = Offset.zero,
     BackdropPicture? picture,
@@ -1400,13 +1518,16 @@ class _BackdropPainter extends CustomPainter {
     double pixelRatio = 1.0,
   }) {
     // A cross-fade, a moving picture's next frame, the pack's picture landing or moving.
-    final extra = <Listenable?>[picture?.live?.frames, pack?.picture].nonNulls.toList();
+    final extra = <Listenable?>[picture?.live?.frames, pack?.picture, drift?.clock].nonNulls.toList();
     final signals = extra.isEmpty ? picture?.fade : Listenable.merge([picture?.fade, ...extra]);
     return _BackdropPainter._(
       top,
       bottom,
       glowPrimary,
       glowSecondary,
+      bambooLight,
+      bamboo,
+      drift,
       area,
       origin,
       picture,
@@ -1421,6 +1542,9 @@ class _BackdropPainter extends CustomPainter {
     this.bottom,
     this.glowPrimary,
     this.glowSecondary,
+    this.bambooLight,
+    this.bamboo,
+    this.drift,
     this.area,
     this.origin,
     this.picture,
@@ -1433,6 +1557,9 @@ class _BackdropPainter extends CustomPainter {
   final Color bottom;
   final Color? glowPrimary;
   final Color? glowSecondary;
+  final Color? bambooLight;
+  final ui.Image? bamboo;
+  final GlowMotion? drift;
 
   /// The whole backdrop's size when this paints only a band of it.
   final Size? area;
@@ -1625,13 +1752,17 @@ class _BackdropPainter extends CustomPainter {
     canvas.drawRect(rect, Paint()..shader = gradient.createShader(rect));
     final longest = size.longestSide;
     final layout = pack?.glow ?? ThemeGlowLayout.corners;
+    final phase = (drift?.clock.value ?? 0) * 2 * math.pi;
+    final travel = drift == null
+        ? Offset.zero
+        : Offset(size.width * (0.21 * math.sin(phase) - 0.16), size.height * (0.12 * math.cos(phase) + 0.12));
     if (glowPrimary case final color?) {
       final (center, radius) = switch (layout) {
         ThemeGlowLayout.corners || ThemeGlowLayout.top => (Offset(size.width * 0.92, 0), 0.62),
         ThemeGlowLayout.bottom => (Offset(size.width * 0.92, size.height), 0.62),
         ThemeGlowLayout.center => (Offset(size.width * 0.5, size.height * 0.22), 0.7),
       };
-      _glow(canvas, center, longest * radius, color);
+      _glow(canvas, drift?.follow(center + travel, size, 0.58) ?? center, longest * radius, color);
     }
     if (glowSecondary case final color?) {
       final center = switch (layout) {
@@ -1639,7 +1770,10 @@ class _BackdropPainter extends CustomPainter {
         ThemeGlowLayout.top => Offset.zero,
         ThemeGlowLayout.center => Offset(size.width * 0.5, size.height),
       };
-      _glow(canvas, center, longest * 0.55, color);
+      _glow(canvas, drift?.follow(center - travel, size, 0.38) ?? center, longest * 0.55, color);
+    }
+    if (picture == null && bambooLight != null && bamboo != null) {
+      BambooShadow.paint(canvas, size, bamboo!, bambooLight!, drift, region);
     }
     if (pack == null) return;
     final shown = pack.picture;
@@ -1762,6 +1896,9 @@ class _BackdropPainter extends CustomPainter {
       old.bottom != bottom ||
       old.glowPrimary != glowPrimary ||
       old.glowSecondary != glowSecondary ||
+      old.bambooLight != bambooLight ||
+      old.bamboo != bamboo ||
+      old.drift != drift ||
       old.area != area ||
       old.origin != origin ||
       old.picture != picture ||
