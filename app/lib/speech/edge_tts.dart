@@ -420,15 +420,20 @@ void _openEdgeTtsCircuit({
   required _EdgeTtsCircuitReason reason,
 }) {
   final utc = failedAt.toUtc();
+  final until = utc.add(cooldown);
+  final upgradingReason =
+      reason == _EdgeTtsCircuitReason.auth403 && _edgeTtsCircuitReason == _EdgeTtsCircuitReason.network;
+  if (_edgeTtsBlockedUntil != null && !until.isAfter(_edgeTtsBlockedUntil!) && !upgradingReason) {
+    return;
+  }
   _edgeTtsCircuitEpoch++;
   if (_edgeTtsTrippedAt == null || utc.isAfter(_edgeTtsTrippedAt!)) {
     _edgeTtsTrippedAt = utc;
   }
-  final until = utc.add(cooldown);
   if (_edgeTtsBlockedUntil == null || until.isAfter(_edgeTtsBlockedUntil!)) {
     _edgeTtsBlockedUntil = until;
-    _edgeTtsCircuitReason = reason;
   }
+  _edgeTtsCircuitReason = reason;
 }
 
 void _tripEdgeTtsCircuitBreaker(DateTime failedAt) {
@@ -441,10 +446,12 @@ void _tripEdgeTtsCircuitBreaker(DateTime failedAt) {
 
 void _recordEdgeTtsNetworkFailure({
   required DateTime failedAt,
+  required int circuitEpochAtStart,
   required int successEpochAtStart,
 }) {
-  // Ignore stale failures from requests that started before a newer request
-  // already proved Edge connectivity recovered.
+  // Ignore stale failures from requests that started before a newer breaker
+  // trip or before a newer request already proved Edge connectivity recovered.
+  if (circuitEpochAtStart != _edgeTtsCircuitEpoch) return;
   if (successEpochAtStart != _edgeTtsSuccessEpoch) return;
   final utc = failedAt.toUtc();
   final last = _edgeTtsLastNetworkFailureAt;
@@ -1053,6 +1060,7 @@ Future<EdgeTtsSynthesisResult> _synthesizeEdgeTts(
     if (!connected) {
       _recordEdgeTtsNetworkFailure(
         failedAt: effectiveClock().toUtc(),
+        circuitEpochAtStart: circuitEpochAtStart,
         successEpochAtStart: successEpochAtStart,
       );
     }
@@ -1069,6 +1077,7 @@ Future<EdgeTtsSynthesisResult> _synthesizeEdgeTts(
     } else if (err is SocketException) {
       _recordEdgeTtsNetworkFailure(
         failedAt: effectiveClock().toUtc(),
+        circuitEpochAtStart: circuitEpochAtStart,
         successEpochAtStart: successEpochAtStart,
       );
     }

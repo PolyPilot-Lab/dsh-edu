@@ -144,7 +144,7 @@ class ReadAloudController extends Notifier<ReadAloudState> {
   Future<void> _rateWriteChain = Future<void>.value();
   final _prefetchInFlight = <
     ({int epoch, int run, String id, String text, int limit, double rate}),
-    ({Completer<void> cancel, Future<void> done, double rate})
+    ({Completer<void> cancel, Future<void> done})
   >{};
   final _handoffPrefetchCancels = <int, List<({String text, Completer<void> cancel})>>{};
 
@@ -253,11 +253,10 @@ class ReadAloudController extends Notifier<ReadAloudState> {
     if (changed) {
       state = state.copyWith(playbackRate: clamped);
       _prefetchEpoch++;
-      _prefetchInFlight.removeWhere((key, task) {
-        if (task.rate == clamped) return false;
+      for (final task in _prefetchInFlight.values) {
         _completeCancel(task.cancel);
-        return true;
-      });
+      }
+      _prefetchInFlight.clear();
     }
     if (changed || firstOverride) {
       _queuePersistPlaybackRate(clamped);
@@ -369,7 +368,7 @@ class ReadAloudController extends Notifier<ReadAloudState> {
     // particular prefetch even after its parent utterance ended naturally.
     final cancel = Completer<void>();
     final task = _prefetchChunks(text, maxChunks, run, epoch, cancel);
-    _prefetchInFlight[key] = (cancel: cancel, done: task, rate: rate);
+    _prefetchInFlight[key] = (cancel: cancel, done: task);
     try {
       await task;
     } finally {

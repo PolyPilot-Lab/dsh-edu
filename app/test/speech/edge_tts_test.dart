@@ -1461,6 +1461,86 @@ void main() {
         fetchEdgeTtsWithTimings('保持403冷却', useCache: false, connect: (_, _) => throw StateError('blocked')),
         throwsA(isA<CompanionVoiceError>().having((e) => e.reason, 'reason', 'edge-tts 403 cooldown')),
       );
+
+      // 6. Stale pre-trip failure R3 settling while a post-trip bypass probe P is in flight
+      //    must NOT bump _edgeTtsCircuitEpoch or prevent P from clearing the cooldown.
+      resetEdgeTtsCircuitBreaker();
+      now = DateTime.utc(2027, 1, 1, 15, 20, 0);
+      setEdgeTtsCircuitBreakerClock(() => now);
+
+      final r3Gate = Completer<EdgeTtsSocket>();
+      final r3 = fetchEdgeTtsWithTimings('早发慢失败R3', useCache: false, connect: (_, _) => r3Gate.future);
+      // R1 and R2 fail consecutively and open the 60s network cooldown (epoch -> 1).
+      for (var i = 0; i < 2; i++) {
+        await expectLater(
+          fetchEdgeTtsWithTimings('触发冷却$i', useCache: false, connect: (_, _) async => throw const SocketException('offline')),
+          throwsA(isA<CompanionVoiceError>()),
+        );
+      }
+      expect(isEdgeTtsCircuitOpen(now), isTrue);
+
+      // Post-trip recovery probe P starts AFTER the cooldown opened (circuitEpochAtStart == 1).
+      now = now.add(const Duration(seconds: 5));
+      final probeGate = Completer<EdgeTtsSocket>();
+      final probe = fetchEdgeTtsWithTimings(
+        '恢复探测P',
+        useCache: false,
+        bypassCircuitBreaker: true,
+        connect: (_, _) => probeGate.future,
+      );
+
+      // While P is still in flight, stale pre-trip R3 fails with SocketException at +10s.
+      now = now.add(const Duration(seconds: 5));
+      r3Gate.completeError(const SocketException('stale pre-trip failure'));
+      await expectLater(r3, throwsA(isA<CompanionVoiceError>()));
+      expect(isEdgeTtsCircuitOpen(now), isTrue);
+
+      // P succeeds with fresh audio and MUST still clear the cooldown cleanly.
+      probeGate.complete(
+        _FakeEdgeSocket([
+          _audioFrame('X-RequestId:p2\r\nPath:audio\r\n', mp3),
+          'X-RequestId:p2\r\nPath:turn.end\r\n\r\n',
+        ]),
+      );
+      final probeRes = await probe;
+      expect(probeRes.audio.bytes, Uint8List.fromList(mp3));
+      expect(isEdgeTtsCircuitOpen(now), isFalse);
+
+      // 7. Shorter non-extending network failure during an active 5-minute 403 cooldown
+      //    must NOT bump _edgeTtsCircuitEpoch or block an in-flight 403 recovery probe.
+      resetEdgeTtsCircuitBreaker();
+      now = DateTime.utc(2027, 1, 1, 15, 30, 0);
+      setEdgeTtsCircuitBreakerClock(() => now);
+      await expectLater(
+        fetchEdgeTtsWithTimings('先403冷却', useCache: false, connect: (_, _) async => throw const EdgeTtsHttpException(403)),
+        throwsA(isA<CompanionVoiceError>()),
+      );
+      final probe403Gate = Completer<EdgeTtsSocket>();
+      final probe403 = fetchEdgeTtsWithTimings(
+        '403探测P',
+        useCache: false,
+        bypassCircuitBreaker: true,
+        connect: (_, _) => probe403Gate.future,
+      );
+      for (var i = 0; i < 2; i++) {
+        await expectLater(
+          fetchEdgeTtsWithTimings(
+            '并发断网$i',
+            useCache: false,
+            bypassCircuitBreaker: true,
+            connect: (_, _) async => throw const SocketException('offline'),
+          ),
+          throwsA(isA<CompanionVoiceError>()),
+        );
+      }
+      probe403Gate.complete(
+        _FakeEdgeSocket([
+          _audioFrame('X-RequestId:p403\r\nPath:audio\r\n', mp3),
+          'X-RequestId:p403\r\nPath:turn.end\r\n\r\n',
+        ]),
+      );
+      await probe403;
+      expect(isEdgeTtsCircuitOpen(now), isFalse);
     });
 
     test('concurrent request started before a 403 trip completing late does not clear the new cooldown window', () async {

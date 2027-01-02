@@ -429,5 +429,57 @@ void main() {
       expect(edgeTtsCache.peek(key25), isNotNull);
       expect(edgeTtsCache.peek(key0), isNull);
     });
+
+    test('cold-start hydrated 1.25x prefetch is cancelled when user calls setPlaybackRate(1.0)', () async {
+      SharedPreferences.setMockInitialValues({});
+      final loadGate = Completer<void>();
+      SharedPreferencesStorePlatform.instance = _DelayedPrefsStore(
+        {'flutter.${ReadAloudController.playbackRatePrefKey}': 1.25},
+        loadGate,
+      );
+      addTearDown(() => SharedPreferences.setMockInitialValues({}));
+
+      final connectGate = Completer<EdgeTtsSocket>();
+      final socket = _FakeEdgeSocket([
+        _audioFrame(_mp3),
+        'X-RequestId:1\r\nPath:turn.end\r\n\r\n',
+      ]);
+      var connectCalls = 0;
+      final container = ProviderContainer(
+        overrides: [
+          speechVoiceSettingsProvider.overrideWith(
+            () => _FixedVoiceSettings(const CompanionVoiceSettings(source: CompanionVoiceSource.edge)),
+          ),
+          edgeTtsPrefetchConnectorProvider.overrideWithValue((_, _) {
+            connectCalls++;
+            return connectGate.future;
+          }),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      final ctrl = container.read(readAloudProvider.notifier);
+      // Prefetch registers before hydration finishes (initial state.playbackRate == 1.0).
+      final p = ctrl.prefetchInitial('cold-rate-cancel', '冷启动一点二五倍速后切回原速。', isAssisted: false);
+      await Future<void>.delayed(Duration.zero);
+      expect(connectCalls, 0);
+
+      // Persisted 1.25x hydrates and prefetch starts an in-flight +25% WebSocket handshake.
+      loadGate.complete();
+      await Future<void>.delayed(Duration.zero);
+      await Future<void>.delayed(Duration.zero);
+      expect(container.read(readAloudProvider).playbackRate, 1.25);
+      expect(connectCalls, 1);
+
+      // User switches back to 1.0x while the +25% prefetch is still in flight -> MUST cancel it!
+      ctrl.setPlaybackRate(1.0);
+      expect(ctrl.debugActivePrefetchCount, 0);
+      connectGate.complete(socket);
+      await p;
+      await Future<void>.delayed(Duration.zero);
+
+      expect(socket.closed, isTrue, reason: 'stale +25% WebSocket must be closed on 1.25 -> 1.0 rate change');
+      expect(edgeTtsCache.isEmpty, isTrue, reason: 'cancelled +25% prefetch must not populate edgeTtsCache');
+    });
   });
 }
