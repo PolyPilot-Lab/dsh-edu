@@ -221,6 +221,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   bool _currentSplitCapable = false;
   Timer? _sprintTimer;
   int _sprintRevision = 0;
+  (Object, bool Function())? _sprintInFlight;
 
   EduBoardStreamSnapshot? _latestUnseenEduBoard(String sessionId, List<ChatItem> items) {
     for (var i = items.length - 1; i >= 0; i--) {
@@ -826,7 +827,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     // keep the client (an unknown SSH host falls back to this one).
     ref.listenManual(activeHostProvider, (previous, next) {
       if (previous == next) return;
-      // A -> B -> A may coalesce before the derived host scope updates.
+      // A -> B -> A host switches may coalesce before derived host scope updates.
       _sprintRevision++;
       _dismissCornerToast();
       if (_creating == null && _localError == null) return;
@@ -1955,7 +1956,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     );
   }
 
-  bool Function() _captureSprintDraft() {
+  bool Function() _captureSprintDraft({Object? runningQueue}) {
     final revision = ++_sprintRevision;
     final origin = ComposeOrigin.capture(ref);
     final scope = _draftScope;
@@ -1974,58 +1975,77 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         identical(ref.read(activeConnectionProvider).value?.client, client) &&
         identical(client?.mux.generation, generation) &&
         client?.mux.lastReadyGenerationNumber == readyNumber &&
+        identical(ref.read(eduSprintControllerProvider)?.queue, runningQueue) &&
         _input.text == text &&
         identical(_drafts, drafts);
   }
 
   Future<void> _startQuickSprint({int? minutes}) async {
-    final current = _captureSprintDraft();
-    final ledger = await ref.read(studyLedgerProvider.future);
-    if (!mounted || !current()) return;
-
-    final bookshelf = ref.read(eduBookshelfProvider);
-    final options = buildEduSprintSubjectOptions(bookshelf: bookshelf, ledger: ledger);
-
-    EduSprintSubjectOption? chosenOption = options.firstOrNull;
-    var selectedMinutes = minutes;
-    if (selectedMinutes == null) {
-      final choice = await showEduSprintSetupSheet(
-        context,
-        options: options,
-        initialSubjectId: bookshelf.activeSubjectId,
-      );
-      if (choice == null || !current()) return;
-      chosenOption = choice.subject;
-      selectedMinutes = choice.minutes;
-    }
-
-    if (chosenOption == null || !chosenOption.hasQuestions) {
-      ref.read(eduSprintControllerProvider.notifier).end();
-      _compose(
-        buildEduReviewFallbackPrompt(
-          subjectName: chosenOption?.displayName,
-          minutes: selectedMinutes,
-        ),
-        quoteChip: false,
-      );
-      _composerToast('当前暂无已拆出题目，已填入考前复习请求');
+    if (_sprintInFlight case (_, final activeCurrent) when activeCurrent()) {
       return;
     }
+    final runningQueue = ref.read(eduSprintControllerProvider)?.queue;
+    final current = _captureSprintDraft(runningQueue: runningQueue);
+    final token = Object();
+    _sprintInFlight = (token, current);
+    try {
+      final ledger = await ref
+          .read(studyLedgerProvider.future)
+          .then<StudyLedger?>((value) => value, onError: (_) => null);
+      if (!mounted || !current()) return;
+      if (ledger == null) {
+        _composerToast('学习账本暂时无法读取，请稍后重试');
+        return;
+      }
 
-    final resolvedSubject = chosenOption.ledgerSubject.isEmpty ? '考前复习' : chosenOption.ledgerSubject;
-    final ctrl = ref.read(eduSprintControllerProvider.notifier);
-    ctrl.start(
-      subject: resolvedSubject,
-      allQuestions: chosenOption.questions,
-      minutes: selectedMinutes,
-      ledger: ledger,
-      sessionId: ref.read(currentSessionProvider),
-    );
-    final started = ref.read(eduSprintControllerProvider);
-    if (started != null) {
-      final durationLabel = formatEduReviewDurationLabel(started.totalMinutes);
-      final spanText = started.totalMinutes >= 1440 ? '$durationLabel复习周期' : durationLabel;
-      _loadSprintQuestionPrompt(started, toast: '已开始考前复习（$spanText，共 ${started.totalQuestions} 题）');
+      final bookshelf = ref.read(eduBookshelfProvider);
+      final options = buildEduSprintSubjectOptions(bookshelf: bookshelf, ledger: ledger);
+
+      EduSprintSubjectOption? chosenOption = options.firstOrNull;
+      var selectedMinutes = minutes;
+      if (selectedMinutes == null) {
+        final choice = await showEduSprintSetupSheet(
+          context,
+          options: options,
+          initialSubjectId: bookshelf.activeSubjectId,
+        );
+        if (choice == null || !current()) return;
+        chosenOption = choice.subject;
+        selectedMinutes = choice.minutes;
+      }
+
+      if (chosenOption == null || !chosenOption.hasQuestions) {
+        ref.read(eduSprintControllerProvider.notifier).end();
+        _compose(
+          buildEduReviewFallbackPrompt(
+            subjectName: chosenOption?.displayName,
+            minutes: selectedMinutes,
+          ),
+          quoteChip: false,
+        );
+        _composerToast('当前暂无已拆出题目，已填入考前复习请求');
+        return;
+      }
+
+      final resolvedSubject = chosenOption.ledgerSubject.isEmpty ? '考前复习' : chosenOption.ledgerSubject;
+      final ctrl = ref.read(eduSprintControllerProvider.notifier);
+      ctrl.start(
+        subject: resolvedSubject,
+        allQuestions: chosenOption.questions,
+        minutes: selectedMinutes,
+        ledger: ledger,
+        sessionId: ref.read(currentSessionProvider),
+      );
+      final started = ref.read(eduSprintControllerProvider);
+      if (started != null) {
+        final durationLabel = formatEduReviewDurationLabel(started.totalMinutes);
+        final spanText = started.totalMinutes >= 1440 ? '$durationLabel复习周期' : durationLabel;
+        _loadSprintQuestionPrompt(started, toast: '已开始考前复习（$spanText，共 ${started.totalQuestions} 题）');
+      }
+    } finally {
+      if (identical(_sprintInFlight?.$1, token)) {
+        _sprintInFlight = null;
+      }
     }
   }
 
@@ -2051,6 +2071,14 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     if (toast != null && mounted) {
       _composerToast(toast);
     }
+  }
+
+  void _cancelSprint() {
+    _sprintRevision++;
+    _sprintTimer?.cancel();
+    _sprintTimer = null;
+    ref.read(eduSprintControllerProvider.notifier).end();
+    _composerToast('已取消倒计时');
   }
 
   Future<void> _showSprintSummary(BuildContext railContext, EduActiveSprint sprint) async {
@@ -3660,16 +3688,6 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                     paused: activeSprint.paused,
                     nextQuestionPreview: activeSprint.nextQuestionPreview,
                   );
-            final sprintTopInset = sprintState == null
-                ? 0.0
-                : EduSprintBar.estimatedTopInset(
-                    state: sprintState,
-                    barOuterWidth: splitActive
-                        ? 384.0
-                        : math.min(math.max(0.0, MediaQuery.sizeOf(railContext).width - 24.0), AppSpace.floatingWidth),
-                    textScale: MediaQuery.textScalerOf(railContext).scale(1.0),
-                    showEarlySummary: !sprintState.isLastQuestion,
-                  );
             final chatHeader = ChatHeader(
               hideDeskTitle: edu && sessionId == null && connected && !failureCard,
               scrolledUnder: sessionId == null ? null : _edges.scrolledUnder,
@@ -3706,6 +3724,31 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                       grouped: true,
                     ),
             );
+            // Estimate only to decide when to fold. ChatLayout reserves the actual header height.
+            final keyboard = MediaQuery.viewInsetsOf(railContext).bottom;
+            final sprintTextScale = MediaQuery.textScalerOf(railContext).scale(1.0);
+            final sprintHeightEstimate = sprintState == null
+                ? 0.0
+                : math.max(
+                    ((narrow ? 156.0 : 116.0) * sprintTextScale).clamp(116.0, 210.0),
+                    EduSprintBar.estimatedTopInset(
+                      state: sprintState,
+                      barOuterWidth: splitActive
+                          ? 384.0
+                          : math.min(
+                              math.max(0.0, MediaQuery.sizeOf(railContext).width - 24.0),
+                              AppSpace.floatingWidth,
+                            ),
+                      textScale: sprintTextScale,
+                      showEarlySummary: !sprintState.isLastQuestion,
+                      showCancel: true,
+                    ),
+                  );
+            final compactSprint = activeSprint != null &&
+                keyboard > 0 &&
+                MediaQuery.sizeOf(railContext).height - keyboard <
+                    ChatHeader.heightOf(railContext) + sprintHeightEstimate + 160;
+            final bodyInset = activeSprint != null && !typing ? AppSpace.sm : headerHeight;
             final headerWidget = activeSprint == null || sprintState == null
                 ? chatHeader
                 : Column(
@@ -3719,6 +3762,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                           child: ConstrainedBox(
                             constraints: const BoxConstraints(maxWidth: AppSpace.floatingWidth),
                             child: EduSprintBar(
+                              timerOnly: compactSprint,
                               state: sprintState,
                               surface: splitVisual ? activeSurface : null,
                               onTogglePause: () => ref.read(eduSprintControllerProvider.notifier).togglePause(),
@@ -3741,6 +3785,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                                 }
                               },
                               onViewSummary: () => unawaited(_showSprintSummary(railContext, activeSprint)),
+                              onCancel: _cancelSprint,
                             ),
                           ),
                         ),
@@ -3766,11 +3811,12 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                         edges: _edges,
                         veiled: sessionId != null && !idleBlank,
                         aside: typing,
+                        reserveHeader: activeSprint != null,
                         body: sessionId == null || idleBlank
                             ? showEduDesk
                                 ? Padding(
                                     padding: EdgeInsets.only(
-                                      top: headerHeight + sprintTopInset,
+                                      top: bodyInset,
                                       bottom: ChatLayout.overlap,
                                     ),
                                     child: EduStudyDesk(
@@ -3813,7 +3859,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                                   )
                                 : Padding(
                                     padding: EdgeInsets.only(
-                                      top: headerHeight + sprintTopInset,
+                                      top: bodyInset,
                                       bottom: ChatLayout.overlap,
                                     ),
                                     child: Align(
@@ -3914,7 +3960,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                                           key: ValueKey((hostScope, sessionId)),
                                           sessionId: sessionId,
                                           toTop: _toTop,
-                                          topInset: headerHeight + sprintTopInset,
+                                          topInset: bodyInset,
                                           bottomInset: ChatLayout.overlap,
                                           scrolledUnder: _edges.scrolledUnder,
                                           onWithdraw: (prompt) => _withdraw(hostScope, sessionId, prompt),
