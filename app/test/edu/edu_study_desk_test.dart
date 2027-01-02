@@ -1,5 +1,8 @@
 import 'package:dsh_app/board/edu_board_ink.dart';
+import 'package:dsh_app/state/edu_desk_theme.dart';
 import 'package:dsh_app/state/study_ledger_state.dart';
+import 'package:dsh_app/ui/edu/edu_studio_tokens.dart';
+import 'package:dsh_app/ui/theme/theme.dart';
 import 'package:dsh_app/ui/board/edu_board_hero_tile.dart';
 import 'package:dsh_app/ui/edu/edu_study_desk.dart';
 import 'package:flutter/material.dart';
@@ -31,14 +34,7 @@ const _sampleLedger = StudyLedger(
 );
 
 const _sampleSubjects = <EduDeskSubjectChip>[
-  EduDeskSubjectChip(
-    id: 'calc',
-    name: '高等数学',
-    pendingCount: 4,
-    dueRetestCount: 1,
-    daysUntilExam: 3,
-    materialCount: 6,
-  ),
+  EduDeskSubjectChip(id: 'calc', name: '高等数学', pendingCount: 4, dueRetestCount: 1, daysUntilExam: 3, materialCount: 6),
   EduDeskSubjectChip(
     id: 'linear',
     name: '线性代数',
@@ -47,14 +43,7 @@ const _sampleSubjects = <EduDeskSubjectChip>[
     daysUntilExam: 12,
     materialCount: 4,
   ),
-  EduDeskSubjectChip(
-    id: 'prob',
-    name: '概率统计',
-    pendingCount: 0,
-    dueRetestCount: 0,
-    daysUntilExam: 0,
-    materialCount: 5,
-  ),
+  EduDeskSubjectChip(id: 'prob', name: '概率统计', pendingCount: 0, dueRetestCount: 0, daysUntilExam: 0, materialCount: 5),
 ];
 
 void _setViewport(WidgetTester tester, Size size) {
@@ -75,18 +64,13 @@ Widget _wrapDesk(
 }) {
   Widget body = Builder(
     builder: (context) => MediaQuery(
-      data: MediaQuery.of(context).copyWith(
-        disableAnimations: disableAnimations,
-        textScaler: TextScaler.linear(textScale),
-      ),
+      data: MediaQuery.of(context)
+          .copyWith(disableAnimations: disableAnimations, textScaler: TextScaler.linear(textScale)),
       child: unboundedScrollHost
           ? Align(
               alignment: const Alignment(0, -0.25),
               child: SingleChildScrollView(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [desk],
-                ),
+                child: Column(mainAxisSize: MainAxisSize.min, children: [desk]),
               ),
             )
           : desk,
@@ -108,13 +92,13 @@ void main() {
   group('eduStudyDeskGreeting', () {
     test('returns deterministic calm study headings across all times of day without generic chatbot copy', () {
       final samples = <DateTime, String>{
-        DateTime(2026, 4, 12, 7, 30): '早安，趁清醒先啃一道硬骨头',
-        DateTime(2026, 4, 12, 10, 15): '上午好，挑一道卡住的题开始',
-        DateTime(2026, 4, 12, 12, 30): '午安，用一刻钟过一道错题',
+        DateTime(2026, 4, 12, 7, 30): '早安，先练一道题吧',
+        DateTime(2026, 4, 12, 10, 15): '上午好，今天想练哪道题？',
+        DateTime(2026, 4, 12, 12, 30): '午安，来复习一道错题吧',
         DateTime(2026, 4, 12, 15, 0): '下午好，书桌已准备好',
-        DateTime(2026, 4, 12, 19, 45): '晚上好，挑一道卡住的题开始',
-        DateTime(2026, 4, 12, 23, 15): '晚安，挑一道卡住的题开始',
-        DateTime(2026, 4, 13, 1, 10): '晚安，挑一道卡住的题开始',
+        DateTime(2026, 4, 12, 19, 45): '晚上好，想先学哪一道题？',
+        DateTime(2026, 4, 12, 23, 15): '夜深了，再看一道题吧',
+        DateTime(2026, 4, 13, 1, 10): '夜深了，再看一道题吧',
       };
 
       for (final entry in samples.entries) {
@@ -127,6 +111,72 @@ void main() {
       }
     });
   });
+
+  for (final width in [599.0, 600.0, 1280.0]) {
+    testWidgets('native timed practice opens exactly once at width $width', (tester) async {
+      _setViewport(tester, Size(width, 1200));
+      var starts = 0;
+      final prompts = <String>[];
+      await tester.pumpWidget(
+        _wrapDesk(
+          EduStudyDesk(
+            ledger: _sampleLedger,
+            subjects: _sampleSubjects,
+            onStartSprint: () => starts++,
+            onQuickPrompt: prompts.add,
+          ),
+          disableAnimations: true,
+        ),
+      );
+      final action = find.byKey(EduStudyDesk.starterSprintKey);
+      expect(action, findsOneWidget);
+      await tester.ensureVisible(action);
+      await tester.pumpAndSettle();
+      await tester.tap(action);
+      await tester.pump();
+      expect(starts, 1);
+      expect(prompts, isEmpty);
+    });
+  }
+
+  for (final variant in [EduDeskTheme.soft, EduDeskTheme.bamboo]) {
+    for (final width in [390.0, 1280.0]) {
+      testWidgets('whiteboard on dark ${variant.name} has readable actions at $width', (tester) async {
+        _setViewport(tester, Size(width, 1000));
+        final theme = applyEduStudioTheme(buildDarkTheme(), variant: variant);
+        await tester.pumpWidget(
+          _wrapDesk(
+            EduStudyDesk(
+              ledger: StudyLedger.empty,
+              subjects: const [],
+              boardSurface: EduBoardSurface.whiteboard,
+              onOpenBoard: () {},
+              onStartBoardLecture: () {},
+              onStartSprint: () {},
+            ),
+            customTheme: theme,
+            disableAnimations: true,
+          ),
+        );
+        await tester.pump();
+        final compact = width < 600;
+        final title = tester.widget<Text>(find.text('互动白板').first);
+        final bg = compact
+            ? theme.colorScheme.surfaceContainer
+            : EduBoardTilePalette.of(EduBoardSurface.whiteboard).boardBg;
+        expect(contrastRatio(title.style!.color!, bg), greaterThanOrEqualTo(4.5));
+        final open = find.byKey(compact ? EduStudyDesk.compactBoardOpenKey : const ValueKey('edu-board-hero-open'));
+        final button = tester.widget<OutlinedButton>(open);
+        final fill = Color.alphaBlend(button.style!.backgroundColor!.resolve({})!, bg);
+        final label = button.style!.foregroundColor!.resolve({})!;
+        expect(contrastRatio(label, fill), greaterThanOrEqualTo(4.5));
+        final icon = find.descendant(of: open, matching: find.byType(Icon)).first;
+        final iconColor = tester.widget<Icon>(icon).color ?? IconTheme.of(tester.element(icon)).color!;
+        expect(contrastRatio(iconColor, fill), greaterThanOrEqualTo(3));
+        expect(find.byKey(EduStudyDesk.starterSprintKey), findsNothing);
+      });
+    }
+  }
 
   group('EduStudyDesk viewports & themes (zero overflow)', () {
     final viewports = <({String name, Size size, bool compactRail})>[
@@ -166,13 +216,14 @@ void main() {
 
           expect(tester.takeException(), isNull);
           expect(find.text('今天想做点什么？'), findsNothing);
-          expect(find.text('下午好，书桌已准备好'), findsOneWidget);
+          expect(find.text(!vp.compactRail ? '下午好，\n书桌已准备好' : '下午好，书桌已准备好'), findsOneWidget);
           expect(find.text('继续上次：高数·第3题'), findsOneWidget);
           expect(find.text('今日到期复测 (2)'), findsOneWidget);
           expect(find.text('高等数学'), findsOneWidget);
-          expect(find.text('只给一步提示'), findsOneWidget);
-          expect(find.text('查讲义原页'), findsOneWidget);
-          expect(find.text('考前时间盒冲刺'), findsOneWidget);
+          expect(find.text('限时练习'), findsOneWidget);
+          for (final label in ['只给一步提示', '查讲义原页']) {
+            expect(find.text(label), vp.compactRail ? findsOneWidget : findsNothing);
+          }
 
           if (vp.compactRail) {
             expect(find.byType(EduBoardHeroTile), findsNothing);
@@ -216,7 +267,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(tester.takeException(), isNull);
-      expect(find.text('晚安，把这一步彻底弄懂'), findsOneWidget);
+      expect(find.text('夜深了，再看一道题吧'), findsOneWidget);
       expect(find.byKey(EduStudyDesk.importCardKey), findsOneWidget);
     });
 
@@ -290,9 +341,7 @@ void main() {
   });
 
   group('EduStudyDesk status strip, shelf & callbacks', () {
-    testWidgets('wires resume, due retest, subject chips, import, board, sprint & quick prompts on desktop', (
-      tester,
-    ) async {
+    testWidgets('wires resume, due retest, subject chips, import and board on desktop', (tester) async {
       _setViewport(tester, const Size(1280, 818));
 
       StudyLedgerItem? resumed;
@@ -351,24 +400,14 @@ void main() {
       // Subject shelf chips + countdown/pending metadata
       expect(find.text('3天后考'), findsOneWidget);
       expect(find.text('今日考'), findsOneWidget);
-      expect(find.text('待过 4 · 复测 1'), findsOneWidget);
+      expect(find.text('待练 4 · 复测 1'), findsOneWidget);
       expect(find.text('5 份资料'), findsOneWidget);
       await tester.tap(find.byKey(EduStudyDesk.subjectChipKey('linear')));
       await tester.pump();
       expect(openedSubject, 'linear');
 
-      // 3 focused study starter pills
-      await tester.tap(find.byKey(EduStudyDesk.starterHintKey));
-      await tester.pump();
-      await tester.tap(find.byKey(EduStudyDesk.starterSourceKey));
-      await tester.pump();
-      expect(prompts.length, 2);
-      expect(prompts[0], contains('只给一步提示'));
-      expect(prompts[1], contains('讲义或原页'));
-
-      await tester.tap(find.byKey(EduStudyDesk.starterSprintKey));
-      await tester.pump();
-      expect(sprints, 1);
+      expect(prompts, isEmpty);
+      expect(sprints, 0);
     });
 
     testWidgets('wires phone primary import CTA and compact board card actions', (tester) async {
@@ -401,7 +440,7 @@ void main() {
 
       // Empty subject shelf displays the subtle 1-line guidance copy.
       expect(find.byKey(EduStudyDesk.subjectShelfEmptyKey), findsOneWidget);
-      expect(find.text('导入课件或粘贴一道题，自动按科目整理'), findsOneWidget);
+      expect(find.text('导入的资料会按科目收在书架里。'), findsOneWidget);
 
       await tester.tap(find.byKey(EduStudyDesk.importPrimaryKey));
       await tester.pump();
@@ -415,10 +454,10 @@ void main() {
       await tester.pump();
       expect(boardOpens, 1);
 
-      // When onStartSprint is null, tapping the sprint starter falls back to onQuickPrompt.
-      await tester.tap(find.byKey(EduStudyDesk.starterSprintKey));
-      await tester.pump();
-      expect(fallbackSprintPrompt, contains('考前时间盒冲刺'));
+      for (final label in ['只给一步提示', '查讲义原页', '限时练习']) {
+        expect(find.text(label), findsNothing);
+      }
+      expect(fallbackSprintPrompt, isNull);
     });
 
     testWidgets('preserves connectionBanner when disconnected and blocks desk callbacks until connected', (
@@ -468,13 +507,7 @@ void main() {
     testWidgets('shows calm built-in disconnected notice when disconnected with no custom banner', (tester) async {
       _setViewport(tester, const Size(390, 844));
       await tester.pumpWidget(
-        _wrapDesk(
-          EduStudyDesk(
-            connected: false,
-            now: DateTime(2026, 4, 12, 15, 0),
-          ),
-          disableAnimations: true,
-        ),
+        _wrapDesk(EduStudyDesk(connected: false, now: DateTime(2026, 4, 12, 15, 0)), disableAnimations: true),
       );
       await tester.pumpAndSettle();
 

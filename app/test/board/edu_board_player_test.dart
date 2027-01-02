@@ -800,22 +800,22 @@ void main() {
 
   group('Audio-clock calibration & single-clock sync', () {
     test('calibrates write duration to ~88% of audioDurationMs with pace bounds and preserves upstream 0ms', () {
-      final shortStep = _makeStep(id: 'short', body: 'x=2'); // 3 chars -> normal base = 1200ms
-      final mediumStep = _makeStep(id: 'mid', body: '导' * 40); // 40 chars -> normal base = 5000ms
-      final longStep = _makeStep(id: 'long', body: '字' * 100); // 100 chars -> normal base = 12500ms
+      final shortStep = _makeStep(id: 'short', body: 'x=2'); // 3 chars -> normal base = 900ms
+      final mediumStep = _makeStep(id: 'mid', body: '导' * 40); // 40 chars -> normal base = 3333ms
+      final longStep = _makeStep(id: 'long', body: '字' * 100); // 100 chars -> normal base = 8333ms
 
       final normalPlayer = EduBoardPlayer(doc: _makeDoc([shortStep, mediumStep, longStep]), pace: EduBoardWritePace.normal);
       // Medium step with 7000ms voice -> exact 88% = 6160ms.
       expect(normalPlayer.computeWriteDurationMs(mediumStep, audioDurationMs: 7000), 6160);
-      // Long step (base 12500ms) with shorter 6000ms voice -> tightens to 88% = 5280ms.
+      // Long step (base 8333ms) with shorter 6000ms voice -> tightens to 88% = 5280ms.
       expect(normalPlayer.computeWriteDurationMs(longStep, audioDurationMs: 6000), 5280);
-      // Short step (base 1200ms) with 10s monologue -> capped at 2*base (2400ms) so it does not crawl.
-      expect(normalPlayer.computeWriteDurationMs(shortStep, audioDurationMs: 10000), 2400);
+      // Short step (base 900ms) with 10s monologue -> capped at 2*base (1800ms) so it does not crawl.
+      expect(normalPlayer.computeWriteDurationMs(shortStep, audioDurationMs: 10000), 1800);
       // Tiny utterance respects pace minMs floor.
       expect(normalPlayer.computeWriteDurationMs(mediumStep, audioDurationMs: 500), EduBoardWritePace.normal.minMs);
       // Null / non-positive audioDurationMs leaves pace-based duration untouched.
-      expect(normalPlayer.computeWriteDurationMs(mediumStep, audioDurationMs: null), 5000);
-      expect(normalPlayer.computeWriteDurationMs(mediumStep, audioDurationMs: 0), 5000);
+      expect(normalPlayer.computeWriteDurationMs(mediumStep, audioDurationMs: null), 3333);
+      expect(normalPlayer.computeWriteDurationMs(mediumStep, audioDurationMs: 0), 3333);
 
       // Upstream fastest tier stays 0ms regardless of audioDurationMs.
       final upstreamPlayer = EduBoardPlayer(doc: _makeDoc([mediumStep]), pace: EduBoardWritePace.upstream);
@@ -991,7 +991,7 @@ void main() {
     });
 
     test('mid-write audioDurationMs recalibration stays strictly monotonic and preserves checkpoint resume', () {
-      final step = _makeStep(id: 's1', body: '导' * 20); // 20 chars -> normal base = 2500ms
+      final step = _makeStep(id: 's1', body: '导' * 30); // 30 chars -> normal base = 2500ms
       final player = EduBoardPlayer(doc: _makeDoc([step]), pace: EduBoardWritePace.normal);
 
       player.start(nowMs: 0);

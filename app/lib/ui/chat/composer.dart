@@ -24,6 +24,7 @@ import '../fx/voice_glow/voice_beam.dart';
 import '../pets/pet_perch.dart';
 import '../settings/voice_settings_page.dart';
 import '../theme/app_icons.dart';
+import '../edu/edu_studio_tokens.dart' show EduStudioPalette;
 import '../theme/theme.dart';
 import 'fullscreen_draft.dart';
 import 'voice/voice_controller.dart';
@@ -873,7 +874,7 @@ class _ComposerGlass extends StatelessWidget {
       builder: (context, child) => GlassSurface(
         tier: GlassTier.chrome,
         style: overrideStyle,
-        borderRadius: BorderRadius.lerp(closedRadius, openedRadius, open.value),
+        borderRadius: Theme.of(context).extension<EduStudioPalette>() != null ? AppShape.radiusMd : BorderRadius.lerp(closedRadius, openedRadius, open.value),
         child: child,
       ),
       child: child,

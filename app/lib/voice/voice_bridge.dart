@@ -155,6 +155,8 @@ class MethodChannelVoiceBridge implements VoiceBridge {
   Future<void> openSettings() async {
     try {
       await _methods.invokeMethod<void>('openSettings');
+    } on MissingPluginException {
+      // Voice plugin unavailable on this platform.
     } on PlatformException {
       // Nothing to open on this ROM.
     }
@@ -199,6 +201,8 @@ class MethodChannelVoiceBridge implements VoiceBridge {
     _session = ++_nextSession;
     try {
       await _methods.invokeMethod<void>('cancel');
+    } on MissingPluginException {
+      // Voice plugin unavailable on this platform.
     } on PlatformException {
       // Already stopped.
     }

@@ -17,7 +17,8 @@
   <b><a href="https://polypilot-lab.github.io/dsh-edu-site/#practice">在线试做一道题</a></b> ·
   <a href="https://github.com/PolyPilot-Lab/dsh-edu/releases"><b>下载 macOS / Android 客户端</b></a> ·
   <a href="docs/guide/zh/02-models.md">配置模型</a> ·
-  <a href="https://polypilot-lab.github.io/dsh-edu-site/">官网</a>（<a href="https://github.com/PolyPilot-Lab/dsh-edu-site">源码</a>）
+  <a href="https://polypilot-lab.github.io/dsh-edu-site/">官网</a>（<a href="https://github.com/PolyPilot-Lab/dsh-edu-site">源码</a>） ·
+  <a href="#体验群与反馈">体验群</a>
 </p>
 
 <p align="center">
@@ -26,6 +27,11 @@
   <a href="LICENSE"><img alt="License AGPL-3.0" src="https://img.shields.io/badge/License-AGPL--3.0-1F5E7A?style=flat-square"></a>
   <a href="ASSETS.md"><img alt="Brand Assets" src="https://img.shields.io/badge/Brand-Original%20DSH--EDU-2F8F83?style=flat-square"></a>
 </p>
+
+<p align="center">
+  <img src="docs/assets/banner.png" width="100%">
+</p>
+
 
 ## 从课件里挑一道题
 
@@ -37,10 +43,11 @@
 
 | 期末复习卡点 | 普通 AI 对话 | DSH-EDU |
 | --- | --- | --- |
-| 看完解析以为自己会了 | 对话翻过即忘，容易假懂 | 看过提示或答案即落盘「待独立过」，闭卷换题独立答对才消账 |
-| 追问某一步把推导冲走 | 长文本来回翻页，思路断裂 | 原生 2D 无限白板旁侧拉出支线栏，不覆写原有板书与手写笔迹 |
-| 课件原答案直接露出来 | 粘贴整页易剧透，失去试做机会 | 离线拆题逐题遮挡参考答案，需要时可点出处徽章回看原页 |
-| 算错步骤靠 AI 凭感觉批 | 容易误判代数等价或口胡纠正 | 本机精确数学等价核验（`verify-math`）+ 手写演算纸圈选首诊 |
+| 看完解析以为自己会了？ | 对话翻过就忘，容易假懂 | 同知识点必须换题做对才算合格；完整而科学的复习系统 |
+| 这步怎么推出来的？ | 长文本来回翻页，不知道的还以为在做没印到一页的完形填空| 无限白板可画可写，原生适配iPad端 |
+| 课件原答案直接露出来 | 挡也挡不住一眼看到答案做题失败 | 百词斩/Duolingo-like UI自动导入自动出题机考级体验 |
+| 算错步骤靠 AI 凭感觉批 | 容易误判代数等价或口胡纠正 | 精确数学等价核验（`verify-math`）+ 手写演算纸识读 |
+| 笔记不知道记在哪，电子纸质笔记联动不能| 各自为政 | iPad端集成手写圈点原生笔记，AI总结与个人笔记统一格式深度融合 |
 
 ### 界面预览
 
@@ -122,6 +129,16 @@
 | `legacy/web-plugin/` | 早期 DSH Web 互动白板插件归档（`dsh-polypilot-edu`，MIT 许可） |
 | `ASSETS.md` / `NOTICE` / `THIRD_PARTY_NOTICES.md` | 原创素材说明、上游致谢与第三方许可声明 |
 
+## 体验群与反馈
+
+欢迎扫码加入 **DSH-EDU QQ 体验群**，交流使用体验、获取预发布更新；提交 Bug、功能建议或课件解析/白板反馈，请直接 [提 Issue](https://github.com/PolyPilot-Lab/dsh-edu/issues/new/choose)（详见 [CONTRIBUTING.md](CONTRIBUTING.md)）。
+
+<p align="center">
+  <img src="docs/assets/edu-qq-group-qr.png" alt="DSH-EDU QQ 体验群二维码" width="220">
+  <br>
+  <sub>使用手机 QQ 扫码加入「DSH-EDU体验群」</sub>
+</p>
+
 ## 本地开发与验证
 
 需准备 Flutter `3.47.7`、Node `>= 20`（CI 与本机验证环境为 Node `22.24.0`）与 Python 3。运行 Flutter 组件测试前请确保 `DSH_TEST_FONT_DIR` 指向包含 `NotoSansCJK-{Light,Regular,Bold}.ttc` 的目录（Linux 默认 `/usr/share/fonts/noto-cjk`；macOS 可参考打包脚本设置 `export DSH_TEST_FONT_DIR="$HOME/Developer/dsh-test-fonts"`，未配置会因缺测试字体直接失败）。
@@ -190,13 +207,12 @@ bash tooling/desktop/macos/build-client.sh
 
 > 启用原始完整版界面对照测试时，可传入 `--dart-define=DSH_EDU_EDITION=false`。
 
-## 已知边界与风险提示
+## 安装与使用限制
 
-- **预发布与签名说明**　当前预发布版 [v0.7.0-alpha](https://github.com/PolyPilot-Lab/dsh-edu/releases/tag/v0.7.0-alpha) 需手动下载安装。升级前请备份重要学习记录，并按 `SHA256SUMS.txt` 校验安装包。Android `arm64-v8a` 包使用 **Android Debug** 签名（仅供侧载测试，不同签名的已有安装无法直接覆盖），macOS Apple Silicon 包使用本地 **ad-hoc** 签名且未经 Apple 公证（首次打开可能触发 Gatekeeper 提示）。
-- **分发渠道限制**：Android 端沿用 `targetSdk = 28` 以便在本机私有目录运行内置运行时，因此仅支持侧载 APK 安装，无法直接上架 Google Play；iOS 需自签 IPA，鸿蒙需旁加载 HAP。
-- DSH 引擎、资料提取、数学等价校验与学习账本在本机运行。**AI 讲解、手写批改与变式出题需要联网**，所选模型服务会收到你发送的内容，并可能按用量计费。
-- **Edge TTS 依赖外部接口**：Edge TTS 依赖微软非公开 Read Aloud WebSocket 接口，需联网且可能受限流或协议调整影响；异常时会自动降级至系统内置 TTS（词级同步自动退化为比例平滑节奏）。
-- **非官方声明**：DSH-EDU 为开源社区教育衍生项目，与 DeepSeek 无官方关联；AI 解题、变式出题与要点核对可能出错，考试与作业结果请以课程原文及教师要求为准。
+- 安装预发布版前先备份学习记录，用 `SHA256SUMS.txt` 核对下载文件。Android 测试包使用调试签名，签名不同不能覆盖安装；macOS 包使用本地 ad-hoc 签名，未经 Apple 公证。
+- Android 需侧载 APK，iOS 需自行签名，鸿蒙需侧载 HAP。
+- 资料解析和学习账本在本机运行。AI 讲解、批改和出题会把你发送的内容交给所选模型服务，可能产生费用。Edge TTS 需要联网，不可用时会切换到系统朗读。
+- DSH-EDU 是社区项目，与 DeepSeek 无官方关联。AI 解答可能有误，请以课程资料和教师要求为准。
 
 ## 致谢与开源许可
 

@@ -1,5 +1,5 @@
 // Academic Studio Feynman Reverse Teach-Back modal sheet & slide-over drawer
-// ("费曼讲题 · 换你当老师").
+// ("费曼讲题").
 //
 // Hides the teacher's board explanation behind an anti-self-deception peek
 // guardrail, guides the student through each checkpoint in their own words,
@@ -14,6 +14,7 @@ import '../../board/edu_board_model.dart';
 import '../../edu/edu_feynman_session.dart';
 import '../theme/app_icons.dart';
 import '../theme/theme.dart';
+import 'edu_dictation_mic_button.dart';
 import 'edu_studio_tokens.dart';
 
 /// Quick structural starters inserted into the student's Feynman explanation box.
@@ -74,6 +75,7 @@ Future<EduFeynmanReport?> showEduFeynmanSheet(
   return showModalBottomSheet<EduFeynmanReport>(
     context: context,
     isScrollControlled: true,
+    showDragHandle: false,
     useSafeArea: true,
     backgroundColor: Colors.transparent,
     elevation: 0,
@@ -125,6 +127,8 @@ class _EduFeynmanSheetState extends State<EduFeynmanSheet> {
   late final TextEditingController _controller;
   final Map<String, String> _drafts = <String, String>{};
   final Set<String> _expandedReferences = <String>{};
+  String? _confirmedDraftBeforeSpeech;
+  bool _hasProvisionalSpeech = false;
   bool _showingReport = false;
   bool _completionReported = false;
 
@@ -152,7 +156,13 @@ class _EduFeynmanSheetState extends State<EduFeynmanSheet> {
 
   void _switchCheckpoint(int index) {
     final currentId = _session.currentCheckpoint.stepId;
-    _drafts[currentId] = _controller.text;
+    final textToSave =
+        EduDictationArbiter.isBusy(_controller) && _hasProvisionalSpeech && _confirmedDraftBeforeSpeech != null
+        ? _confirmedDraftBeforeSpeech!
+        : _controller.text;
+    _drafts[currentId] = textToSave;
+    _confirmedDraftBeforeSpeech = null;
+    _hasProvisionalSpeech = false;
     final nextSession = _session.selectCheckpoint(index);
     final nextId = nextSession.currentCheckpoint.stepId;
     final nextDraft = _drafts[nextId] ?? nextSession.stateFor(nextId).latestExplanation;
@@ -167,6 +177,7 @@ class _EduFeynmanSheetState extends State<EduFeynmanSheet> {
   }
 
   void _insertStarter(String starter) {
+    if (EduDictationArbiter.isBusy(_controller)) return;
     final current = _controller.text;
     final prefix = current.isEmpty || current.endsWith('\n') || current.endsWith(' ') ? '' : '\n';
     final nextText = '$current$prefix$starter';
@@ -193,6 +204,7 @@ class _EduFeynmanSheetState extends State<EduFeynmanSheet> {
   }
 
   void _submitCurrentExplanation() {
+    if (EduDictationArbiter.isBusy(_controller)) return;
     final stepId = _session.currentCheckpoint.stepId;
     final text = _controller.text;
     _drafts[stepId] = text;
@@ -202,6 +214,7 @@ class _EduFeynmanSheetState extends State<EduFeynmanSheet> {
   }
 
   void _openReport() {
+    if (EduDictationArbiter.isBusy(_controller)) return;
     _drafts[_session.currentCheckpoint.stepId] = _controller.text;
     setState(() => _showingReport = true);
   }
@@ -298,10 +311,10 @@ class _EduFeynmanSheetState extends State<EduFeynmanSheet> {
     final guardrailInk = assisted ? palette.onAmberContainer : palette.onMasteryContainer;
     final guardrailIcon = assisted ? AppIcons.warning : AppIcons.verified;
     final guardrailText = switch (cpState) {
-      EduFeynmanCheckpointState(peeked: true) => '本步已偷看板书 · 取消独立分',
-      EduFeynmanCheckpointState(hasBoundaryHint: true) => '本步已获条件提示 · 取消独立分',
-      EduFeynmanCheckpointState(hasConceptHint: true) => '本步已获概念提示 · 取消独立分',
-      _ => compact ? '盲讲独立计分' : '防自欺护栏开启 · 盲讲独立计分',
+      EduFeynmanCheckpointState(peeked: true) => '看过原板书 · 不算独立',
+      EduFeynmanCheckpointState(hasBoundaryHint: true) => '看过条件提示 · 不算独立',
+      EduFeynmanCheckpointState(hasConceptHint: true) => '看过概念提示 · 不算独立',
+      _ => compact ? '合书独立讲' : '合书自讲 · 独立计分',
     };
 
     return Padding(
@@ -328,7 +341,7 @@ class _EduFeynmanSheetState extends State<EduFeynmanSheet> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      '费曼讲题 · 换你当老师',
+                      '费曼讲题',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: textTheme.titleMedium?.copyWith(color: palette.ink, fontWeight: FontWeight.w700),
@@ -527,7 +540,13 @@ class _EduFeynmanSheetState extends State<EduFeynmanSheet> {
     bool refExpanded,
   ) {
     final textTheme = Theme.of(context).textTheme;
-    final peekToggleLabel = refExpanded ? '收起原板书（本步已记为偷看）' : (cpState.peeked ? '重新展开原板书（本步已记为偷看）' : '偷看原板书（将取消本步独立分）');
+    final peekToggleLabel = refExpanded ? '收起原板书（已看）' : (cpState.peeked ? '展开原板书（已看）' : '查看原板书（不算独立）');
+    final showPeekWarning = refExpanded || cpState.peeked;
+    final refHeaderText = refExpanded
+        ? '原板书已展开，这一步不算独立讲透'
+        : cpState.peeked
+        ? '原板书已收起（已看过，这一步不算独立讲透）'
+        : '先合书，用自己的话讲一遍';
 
     return Container(
       decoration: BoxDecoration(
@@ -572,10 +591,10 @@ class _EduFeynmanSheetState extends State<EduFeynmanSheet> {
             width: double.infinity,
             padding: const EdgeInsets.all(AppSpace.md),
             decoration: BoxDecoration(
-              color: refExpanded ? palette.amberContainer.withValues(alpha: 0.42) : palette.codeWellBg,
+              color: showPeekWarning ? palette.amberContainer.withValues(alpha: 0.42) : palette.codeWellBg,
               borderRadius: AppShape.radiusSm,
               border: Border.all(
-                color: refExpanded ? palette.amber.withValues(alpha: 0.55) : palette.codeWellBorder,
+                color: showPeekWarning ? palette.amber.withValues(alpha: 0.55) : palette.codeWellBorder,
                 width: 0.75,
               ),
             ),
@@ -585,16 +604,16 @@ class _EduFeynmanSheetState extends State<EduFeynmanSheet> {
                 Row(
                   children: [
                     Icon(
-                      refExpanded ? AppIcons.showSecret : AppIcons.lock,
+                      refExpanded ? AppIcons.showSecret : (cpState.peeked ? AppIcons.warning : AppIcons.lock),
                       size: 15,
-                      color: refExpanded ? palette.onAmberContainer : palette.inkSecondary,
+                      color: showPeekWarning ? palette.onAmberContainer : palette.inkSecondary,
                     ),
                     const SizedBox(width: 6),
                     Expanded(
                       child: Text(
-                        refExpanded ? '原板书已展开（防自欺护栏：本步不再计入独立讲透）' : '老师原板书已隐藏 — 请先合书用自己的话讲一遍',
+                        refHeaderText,
                         style: textTheme.labelMedium?.copyWith(
-                          color: refExpanded ? palette.onAmberContainer : palette.inkSecondary,
+                          color: showPeekWarning ? palette.onAmberContainer : palette.inkSecondary,
                           fontWeight: FontWeight.w600,
                         ),
                       ),
@@ -662,6 +681,25 @@ class _EduFeynmanSheetState extends State<EduFeynmanSheet> {
                 ),
               ),
               Text('$charCount 字', style: textTheme.labelSmall?.copyWith(color: palette.inkTertiary)),
+              const SizedBox(width: 8),
+              EduDictationMicButton(
+                controller: _controller,
+                scopeKey: _session.currentCheckpoint.stepId,
+                compact: true,
+                iconColor: palette.inkSecondary,
+                activeColor: palette.accent,
+                surfaceColor: palette.surfaceLow,
+                borderColor: palette.hairline,
+                onBeforeStart: () {
+                  _confirmedDraftBeforeSpeech = _controller.text;
+                  _hasProvisionalSpeech = false;
+                },
+                onTextChanged: (value) {
+                  _hasProvisionalSpeech = true;
+                  _drafts[_session.currentCheckpoint.stepId] = value;
+                  setState(() {});
+                },
+              ),
             ],
           ),
           const SizedBox(height: AppSpace.sm),
@@ -688,6 +726,10 @@ class _EduFeynmanSheetState extends State<EduFeynmanSheet> {
             minLines: compact ? 4 : 5,
             maxLines: 8,
             onChanged: (value) {
+              if (EduDictationArbiter.isBusy(_controller)) {
+                _confirmedDraftBeforeSpeech = value;
+                _hasProvisionalSpeech = false;
+              }
               _drafts[_session.currentCheckpoint.stepId] = value;
               setState(() {});
             },
@@ -774,8 +816,8 @@ class _EduFeynmanSheetState extends State<EduFeynmanSheet> {
     final badgeInk = passed ? palette.onMasteryContainer : palette.onAmberContainer;
     final statusLabel = switch (score) {
       EduFeynmanRubricScore(passedIndependently: true) => '独立讲透',
-      _ when score.flags.contains(EduFeynmanDiagnosticFlag.peekedReference) => '已偷看 · 非独立',
-      _ when score.flags.any((flag) => flag.isHint) => '已获提示 · 非独立',
+      _ when score.flags.contains(EduFeynmanDiagnosticFlag.peekedReference) => '已看板书 · 非独立',
+      _ when score.flags.any((flag) => flag.isHint) => '已用提示，不计独立分',
       _ => '待补强',
     };
     final challengePrompt = score.buildAiStudentChallengePrompt(boardTitle: _session.title);
@@ -815,7 +857,7 @@ class _EduFeynmanSheetState extends State<EduFeynmanSheet> {
                 border: badgeInk.withValues(alpha: 0.25),
                 foreground: badgeInk,
                 icon: passed ? AppIcons.success : AppIcons.warning,
-                label: '${score.weightedScore} 分 · $statusLabel',
+                label: '${score.weightedScore} 分，$statusLabel',
               ),
             ],
           ),
@@ -939,7 +981,7 @@ class _EduFeynmanSheetState extends State<EduFeynmanSheet> {
                 children: [
                   Icon(isMaster ? AppIcons.verified : AppIcons.school, size: 20, color: bannerInk),
                   Text(
-                    '费曼讲题总评 · ${report.masteryTier.label}',
+                    '讲题总评  ${report.masteryTier.label}',
                     style: textTheme.titleMedium?.copyWith(color: bannerInk, fontWeight: FontWeight.w700),
                   ),
                   _StudioPill(
@@ -967,7 +1009,7 @@ class _EduFeynmanSheetState extends State<EduFeynmanSheet> {
                     border: report.peekedCount > 0 ? palette.amber : palette.hairline,
                     foreground: report.peekedCount > 0 ? palette.onAmberContainer : palette.inkSecondary,
                     icon: report.peekedCount > 0 ? AppIcons.warning : AppIcons.lock,
-                    label: '偷看板书 ${report.peekedCount} 关',
+                    label: '看过板书 ${report.peekedCount} 关',
                   ),
                 ],
               ),
