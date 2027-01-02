@@ -275,4 +275,185 @@ Solution:
     expect(untitledFirst.isMultiPaper, isTrue);
     expect(untitledFirst.paperCount, 2);
   });
+
+  test('titled English and >24-char Chinese answer keys never leak into question pages', () {
+    expect(isEduAnswerSectionDividerLine('2023 Final Exam Answer Key'), isTrue);
+    expect(isEduAnswerSectionDividerLine('2024 Final Exam Solutions'), isTrue);
+    expect(isEduAnswerSectionDividerLine('2023-2024学年第一学期高等数学(A)期末考试试卷参考答案'), isTrue);
+    expect(isEduAnswerSectionDividerLine('1. Find all solutions.'), isFalse);
+    expect(isEduAnswerSectionDividerLine('Find all solutions'), isFalse);
+
+    final enPack = splitMultiPaperDocument([
+      '2023 Final Exam\n1. Compute d/dx(x^2).\n2. Compute integral of 2x.',
+      '2023 Final Exam Answer Key\n1. 2x\n2. x^2 + C',
+      '2024 Final Exam\n1. Solve x+1=2.',
+      '2024 Final Exam Solutions\n1. x=1',
+    ], bundleId: 'en-pack');
+    expect(enPack.paperCount, 2);
+    expect(enPack.papers[0].hasAnswerKey, isTrue);
+    expect(enPack.papers[0].questionPages.join('\n'), isNot(contains('x^2 + C')));
+    expect(enPack.papers[1].hasAnswerKey, isTrue);
+    expect(enPack.papers[1].questionPages.join('\n'), isNot(contains('x=1')));
+
+    final longCn = stripInlineAnswerSpoilers(
+      '1. 求极限。\n2023-2024学年第一学期高等数学(A)期末考试试卷参考答案\n1. 1\n2. 2x',
+    );
+    expect(longCn.strippedAnswerSection, isTrue);
+    expect(longCn.cleanText, '1. 求极限。');
+  });
+
+  test('numbered solution steps do not swallow subsequent university questions while keeping graded/rhetorical steps hidden', () {
+    const cnTrailingPts = '''
+1. 求极限 lim x->0 sin(x)/x。（10分）
+解答：
+1. 由重要极限知原式 = 1。
+2. 求函数 f(x) = x^3 + 2x 的导数。（15分）
+3. 证明拉格朗日中值定理。（20分）
+''';
+    final cnTrailingRes = stripInlineAnswerSpoilers(cnTrailingPts);
+    expect(cnTrailingRes.cleanText, contains('2. 求函数 f(x)'));
+    expect(cnTrailingRes.cleanText, contains('3. 证明拉格朗日中值定理'));
+    expect(cnTrailingRes.cleanText, isNot(contains('重要极限')));
+
+    const cnBareStems = '''
+1. 求极限 lim x->0 sin(x)/x。
+解答：
+1. 利用洛必达法则得 cos(0) = 1。
+2. 求函数 f(x) = x^2 的导数。
+3. 求不定积分 ∫ x e^x dx。
+4. 证明拉格朗日中值定理。
+''';
+    final cnBareRes = stripInlineAnswerSpoilers(cnBareStems);
+    expect(cnBareRes.cleanText, contains('2. 求函数 f(x)'));
+    expect(cnBareRes.cleanText, contains('3. 求不定积分'));
+    expect(cnBareRes.cleanText, contains('4. 证明拉格朗日中值定理'));
+    expect(cnBareRes.cleanText, isNot(contains('洛必达')));
+
+    const enPts = '''
+2. Find f'(x) for f(x) = x^2. (10 pts)
+Solution:
+1. Apply power rule.
+2. Obtain f'(x) = 2x.
+3. (15 pts) Integrate x*e^x dx.
+4. (20 pts) Prove Rolle's theorem.
+''';
+    final enRes = stripInlineAnswerSpoilers(enPts);
+    expect(enRes.cleanText, contains('3. (15 pts) Integrate'));
+    expect(enRes.cleanText, contains("4. (20 pts) Prove Rolle's theorem."));
+    expect(enRes.cleanText, isNot(contains('power rule')));
+
+    final rhetorical = stripInlineAnswerSpoilers(
+      '1. 判断 f(x) 在 x=0 处是否连续。\n解答：\n1. 左极限是否等于右极限？\n2. 左极限=1，右极限=1，故连续。',
+    );
+    expect(rhetorical.cleanText, isNot(contains('左极限=1')));
+
+    final rubricPts = stripInlineAnswerSpoilers(
+      '1. 求定积分。\n解答：\n1. 原函数为 x^3/3。\n2. (2分) 代入上下限得 1/3。',
+    );
+    expect(rubricPts.cleanText, isNot(contains('1/3')));
+  });
+
+  test('Chinese answer keys block leaks, 【参考解答】 preserves Q8+, parenthesized/ZWSP/fullwidth strip cleanly, and English prose stays intact', () {
+    for (final keyHeader in ['参考答案：', '标准答案：', '参考解答：']) {
+      final paper = splitMultiPaperDocument(['1. 求极限。', '$keyHeader\n2. B\n3. C']).papers.single;
+      expect(paper.hasAnswerKey, isTrue, reason: keyHeader);
+      expect(paper.questionPages, ['1. 求极限。']);
+    }
+
+    final bracketMid = stripInlineAnswerSpoilers(
+      '7. (15分) 求矩阵特征值。\n【参考解答】\n1. 求特征多项式 (λ-1)(λ-2)。\n2. 得 λ1=1, λ2=2。\n8. (20分) 证明拉格朗日中值定理。',
+    );
+    expect(bracketMid.strippedAnswerSection, isFalse);
+    expect(bracketMid.cleanText, contains('8. (20分) 证明拉格朗日中值定理。'));
+    expect(bracketMid.cleanText, isNot(contains('特征多项式')));
+
+    final crossPageRef = splitMultiPaperDocument([
+      '7. (15分) 求矩阵特征值。\n参考解答：\n特征多项式为 (λ-1)(λ-2)。',
+      '8. (20分) 证明拉格朗日中值定理。',
+    ]).papers.single;
+    expect(crossPageRef.hasAnswerKey, isFalse);
+    expect(crossPageRef.questionPages.join('\n'), contains('8. (20分) 证明拉格朗日中值定理。'));
+
+    final obf = stripInlineAnswerSpoilers(
+      '1. 下列极限等于 1 的是（答案：B）。\n'
+      "2. Find f'(x) (Answer: f(x) + 1).\n"
+      '3. Compute sin(x) (Answer in radians).\n'
+      '4. 求极限。答\u200B案：1\n'
+      '5. Solve x+1=43. Ａｎｓｗｅｒ：42',
+    );
+    expect(obf.cleanText, isNot(contains('答案：B')));
+    expect(obf.cleanText, isNot(contains('f(x) + 1')));
+    expect(obf.cleanText, contains('(Answer in radians)'));
+    expect(obf.cleanText, isNot(contains('答案：1')));
+    expect(obf.cleanText, isNot(contains('42')));
+    expect(obf.strippedInlineCount, 4);
+
+    final prose = stripInlineAnswerSpoilers(
+      "2. Find the general solution: y'' + 4y = 0.\nSubject to y(0) = 1, y'(0) = 0.\n3. Explain your answer:\n(a) Is f continuous?",
+    );
+    expect(prose.strippedInlineCount, 0);
+    expect(prose.cleanText, contains("y'' + 4y = 0."));
+    expect(prose.cleanText, contains('Subject to y(0) = 1'));
+    expect(prose.cleanText, contains('(a) Is f continuous?'));
+
+    const withTrailingKey = '1. 求导。\n2. 求积分。\n参考答案\n1. 2x\n2. x^2';
+    final singleOnly = stripSingleQuestionSolutionBlock(withTrailingKey);
+    final fullStrip = stripInlineAnswerSpoilers(withTrailingKey);
+    expect(singleOnly.strippedAnswerSection, isFalse);
+    expect(singleOnly.cleanText, contains('参考答案\n1. 2x'));
+    expect(fullStrip.strippedAnswerSection, isTrue);
+    expect(fullStrip.cleanText, '1. 求导。\n2. 求积分。');
+  });
+
+  test('cover->A-variant running header stays unified, abbreviated answer headers never leak, and strict weak ordering + narrow footer work', () {
+    final fourPageSingle = splitMultiPaperDocument([
+      '2024年线性代数期末考试试卷\n（闭卷 120 分钟）',
+      '2024年线性代数期末考试试卷（A卷）\n1. (10分) 求行列式。\n2. (15分) 求逆矩阵。',
+      '2024年线性代数期末考试试卷（A卷） 第 2 页\n3. (20分) 求特征值。',
+      '参考答案\n1. 4\n2. A^-1\n3. λ=1,2',
+    ], bundleId: 'la-4p');
+    expect(fourPageSingle.isMultiPaper, isFalse);
+    expect(fourPageSingle.paperCount, 1);
+    expect(fourPageSingle.papers.single.hasAnswerKey, isTrue);
+    expect(fourPageSingle.papers.single.questionPages.join('\n'), contains('3. (20分) 求特征值。'));
+
+    final abbrevAnswerHeader = splitMultiPaperDocument([
+      '2023年高等数学期末考试试卷（A卷）\n1. (10分) 求极限。\n2. (15分) 求导数。',
+      '参考答案\n1. 1',
+      '2023年高等数学期末考试试卷 第 3 页\n2. 2x',
+    ], bundleId: 'abbrev-ans');
+    expect(abbrevAnswerHeader.isMultiPaper, isFalse);
+    expect(abbrevAnswerHeader.paperCount, 1);
+    expect(abbrevAnswerHeader.papers.single.questionPages.join('\n'), isNot(contains('2. 2x')));
+    expect(abbrevAnswerHeader.papers.single.answerKeyText, contains('2. 2x'));
+
+    final narrowFooter = reorderTwoColumnPageLines(const [
+      EduPositionedLine(x: 36, y: 90, width: 220, height: 12, text: '1. (10分) Q1'),
+      EduPositionedLine(x: 325, y: 90, width: 220, height: 12, text: '3. (10分) Q3'),
+      EduPositionedLine(x: 36, y: 140, width: 220, height: 12, text: '2. (10分) Q2'),
+      EduPositionedLine(x: 325, y: 140, width: 220, height: 12, text: '4. (10分) Q4'),
+      EduPositionedLine(x: 294.5, y: 780, width: 6, height: 10, text: '1'),
+    ], pageWidth: 595);
+    expect(narrowFooter.isTwoColumn, isTrue);
+    expect(narrowFooter.footerCount, 1);
+    expect(narrowFooter.lines.last.text, '1');
+
+    const pts = [
+      EduPositionedLine(x: 200, y: 100, width: 40, height: 12, text: 'A'),
+      EduPositionedLine(x: 100, y: 105, width: 40, height: 12, text: 'B'),
+      EduPositionedLine(x: 50, y: 110, width: 40, height: 12, text: 'C'),
+    ];
+    final perms = [
+      [pts[0], pts[1], pts[2]],
+      [pts[0], pts[2], pts[1]],
+      [pts[1], pts[0], pts[2]],
+      [pts[1], pts[2], pts[0]],
+      [pts[2], pts[0], pts[1]],
+      [pts[2], pts[1], pts[0]],
+    ];
+    final baselineOrder = reorderTwoColumnPageLines(perms[0], pageWidth: 595).lines.map((l) => l.text).toList();
+    for (final perm in perms.skip(1)) {
+      expect(reorderTwoColumnPageLines(perm, pageWidth: 595).lines.map((l) => l.text).toList(), baselineOrder);
+    }
+  });
 }

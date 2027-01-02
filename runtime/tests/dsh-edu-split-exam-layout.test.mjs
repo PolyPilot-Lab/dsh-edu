@@ -7,9 +7,10 @@ import {
   splitExam,
   splitMultiPaperBundle,
   stripAnswerSpoilers,
+  stripSingleQuestionSolutionBlock,
 } from "../edu-opt/split-exam.mjs";
 
-test("Bug #1: strips Chinese & ASCII punctuation-adjacent inline answers without false-matching prose", () => {
+test("strips Chinese & ASCII punctuation-adjacent inline answers without false-matching prose", () => {
   const raw = [
     "1. 求极限 lim x->0 sin(x)/x。答案：1",
     "2. 函数 f(x) 在 x=0 处是否连续？解：连续",
@@ -47,7 +48,7 @@ test("Bug #1: strips Chinese & ASCII punctuation-adjacent inline answers without
   assert.ok(stripped.extractedInlineAnswers[0].text.includes("答案：1"));
 });
 
-test("Bug #2: mid-paper singular Solution: / 解答： / 参考解答： strips only that question without truncating Q7+", () => {
+test("mid-paper singular Solution: / 解答： / 参考解答： / 【参考解答】 strips only that question without truncating Q7+", () => {
   assert.equal(isAnswerSectionDividerLine("Solution:"), false);
   assert.equal(isAnswerSectionDividerLine("Solution"), false);
   assert.equal(isAnswerSectionDividerLine("解答："), false);
@@ -100,7 +101,7 @@ test("numbered solution steps do not replace the real second question", () => {
   const stripped = stripAnswerSpoilers(raw);
   assert.equal(stripped.cleanText, "1. Solve x+1=43.\n[参考答案已按防剧透规则隐藏]\n2. Compute 3+4.");
   assert.deepEqual(stripped.extractedInlineAnswers, [
-    { lineIndex: 1, text: "Solution:\n1. Subtract one.\n2. x=42" },
+    { sheet: 1, questionNumber: 1, lineIndex: 1, text: "Solution:\n1. Subtract one.\n2. x=42" },
   ]);
   const { questions } = splitExam(raw);
   assert.deepEqual(questions.map((q) => q.number), [1, 2]);
@@ -124,6 +125,8 @@ test("an inline solution spans pages until a clear question header, even on a sh
     assert.deepEqual(paper.questionPages, ["1. Solve x+1=43. [参考答案已按防剧透规则隐藏]", "", next]);
     assert.equal(paper.extractedInlineAnswers[0].text, "Solution: subtract one.\n1. x=42");
     assert.deepEqual(paper.questions[1].sheetRange, [3, 3]);
+    assert.deepEqual(paper.split.blankSheets, []);
+    assert.deepEqual(splitExam(pages).blankSheets, []);
   }
 });
 
@@ -316,6 +319,8 @@ test("splitMultiPaperBundle splits multi-year PDF bundles while preserving each 
   );
   assert.ok(!p2023.questions[0].text.includes("答案：1"), "inline spoiler must be stripped in Paper 1");
   assert.equal(p2023.hasAnswerKey, true);
+  assert.equal(p2023.split.strippedAnswerSection, true);
+  assert.ok(p2023.guardFooter.includes("SOURCE_DATA_ONLY"));
   assert.ok(p2023.answerKeyText.includes("x^3/3 + C"));
   assert.ok(!p2023.answerKeyText.includes("y = Ce^x"), "Paper 1 answer key must stay isolated from Paper 2");
 
@@ -358,4 +363,217 @@ test("splitMultiPaperBundle keeps a single paper with a cover page unified witho
   assert.equal(untitledFirst.paperCount, 2);
   assert.equal(untitledFirst.papers[0].questionCount, 2);
   assert.equal(untitledFirst.papers[1].questionCount, 1);
+});
+
+test("titled English answer keys and >24-char Chinese semester answer keys never leak into question pages", () => {
+  assert.equal(isAnswerSectionDividerLine("2023 Final Exam Answer Key"), true);
+  assert.equal(isAnswerSectionDividerLine("2024 Final Exam Solutions"), true);
+  assert.equal(isAnswerSectionDividerLine("2023-2024学年第一学期高等数学(A)期末考试试卷参考答案"), true);
+  assert.equal(isAnswerSectionDividerLine("1. Find all solutions."), false);
+  assert.equal(isAnswerSectionDividerLine("Find all solutions"), false);
+
+  const englishPack = splitMultiPaperBundle(
+    [
+      "2023 Final Exam\n1. Compute d/dx(x^2).\n2. Compute integral of 2x.",
+      "2023 Final Exam Answer Key\n1. 2x\n2. x^2 + C",
+      "2024 Final Exam\n1. Solve x+1=2.",
+      "2024 Final Exam Solutions\n1. x=1",
+    ],
+    { bundleId: "en-pack" },
+  );
+  assert.equal(englishPack.paperCount, 2);
+  assert.equal(englishPack.papers[0].hasAnswerKey, true);
+  assert.equal(englishPack.papers[0].split.strippedAnswerSection, true);
+  assert.ok(!englishPack.papers[0].questionPages.join("\n").includes("x^2 + C"));
+  assert.equal(englishPack.papers[1].hasAnswerKey, true);
+  assert.ok(!englishPack.papers[1].questionPages.join("\n").includes("x=1"));
+
+  const longCn = stripAnswerSpoilers(
+    "1. 求极限。\n2023-2024学年第一学期高等数学(A)期末考试试卷参考答案\n1. 1\n2. 2x",
+  );
+  assert.equal(longCn.strippedAnswerSection, true);
+  assert.equal(longCn.cleanText, "1. 求极限。");
+});
+
+test("numbered solution steps do not swallow subsequent university questions (trailing points, English pts, or bare stems)", () => {
+  const cnTrailingPts = [
+    "1. 求极限 lim x->0 sin(x)/x。（10分）",
+    "解答：",
+    "1. 由重要极限知原式 = 1。",
+    "2. 求函数 f(x) = x^3 + 2x 的导数。（15分）",
+    "3. 证明拉格朗日中值定理。（20分）",
+  ].join("\n");
+  const cnTrailingSplit = splitExam(cnTrailingPts);
+  assert.deepEqual(cnTrailingSplit.questions.map((q) => q.number), [1, 2, 3]);
+  assert.ok(!JSON.stringify(cnTrailingSplit.questions).includes("重要极限"));
+
+  const cnBareStems = [
+    "1. 求极限 lim x->0 sin(x)/x。",
+    "解答：",
+    "1. 利用洛必达法则得 cos(0) = 1。",
+    "2. 求函数 f(x) = x^2 的导数。",
+    "3. 求不定积分 ∫ x e^x dx。",
+    "4. 证明拉格朗日中值定理。",
+  ].join("\n");
+  const cnBareSplit = splitExam(cnBareStems);
+  assert.deepEqual(cnBareSplit.questions.map((q) => q.number), [1, 2, 3, 4]);
+  assert.ok(!JSON.stringify(cnBareSplit.questions).includes("洛必达"));
+
+  const enPts = [
+    "2. Find f'(x) for f(x) = x^2. (10 pts)",
+    "Solution:",
+    "1. Apply power rule.",
+    "2. Obtain f'(x) = 2x.",
+    "3. (15 pts) Integrate x*e^x dx.",
+    "4. (20 pts) Prove Rolle's theorem.",
+  ].join("\n");
+  const enSplit = splitExam(enPts);
+  assert.deepEqual(enSplit.questions.map((q) => q.number), [2, 3, 4]);
+  assert.ok(!JSON.stringify(enSplit.questions).includes("power rule"));
+
+  // Rhetorical question in step 1 and rubric step points stay hidden inside solution.
+  const rhetorical = stripAnswerSpoilers(
+    "1. 判断 f(x) 在 x=0 处是否连续。\n解答：\n1. 左极限是否等于右极限？\n2. 左极限=1，右极限=1，故连续。",
+  );
+  assert.ok(!rhetorical.cleanText.includes("左极限=1"));
+
+  const rubricPts = stripAnswerSpoilers(
+    "1. 求定积分。\n解答：\n1. 原函数为 x^3/3。\n2. (2分) 代入上下限得 1/3。",
+  );
+  assert.ok(!rubricPts.cleanText.includes("1/3"));
+});
+
+test("Chinese answer keys block leaks while 【参考解答】 / step-numbered / cross-page 参考解答： preserve Q8+, plus parenthesized/ZWSP/fullwidth & prose guards", () => {
+  for (const keyHeader of ["参考答案：", "标准答案：", "参考解答："]) {
+    const [paper] = splitMultiPaperBundle(["1. 求极限。", `${keyHeader}\n2. B\n3. C`]).papers;
+    assert.equal(paper.hasAnswerKey, true, keyHeader);
+    assert.deepEqual(paper.questionPages, ["1. 求极限。"]);
+    assert.ok(!paper.questionPages.join("\n").includes("2. B"));
+  }
+
+  // Mid-paper 【参考解答】, step-numbered 参考解答：, and cross-page 参考解答： keep Q8.
+  const bracketMid = splitExam(
+    "7. (15分) 求矩阵特征值。\n【参考解答】\n1. 求特征多项式 (λ-1)(λ-2)。\n2. 得 λ1=1, λ2=2。\n8. (20分) 证明拉格朗日中值定理。",
+  );
+  assert.equal(bracketMid.strippedAnswerSection, false);
+  assert.deepEqual(bracketMid.questions.map((q) => q.number), [7, 8]);
+  assert.ok(!JSON.stringify(bracketMid.questions).includes("特征多项式"));
+
+  const crossPageRef = splitExam([
+    "7. (15分) 求矩阵特征值。\n参考解答：\n特征多项式为 (λ-1)(λ-2)。",
+    "8. (20分) 证明拉格朗日中值定理。",
+  ]);
+  assert.equal(crossPageRef.strippedAnswerSection, false);
+  assert.deepEqual(crossPageRef.questions.map((q) => q.number), [7, 8]);
+
+  // Parenthesized inline answers, nested parens, zero-width space, and fullwidth ASCII.
+  const obf = stripAnswerSpoilers(
+    [
+      "1. 下列极限等于 1 的是（答案：B）。",
+      "2. Find f'(x) (Answer: f(x) + 1).",
+      "3. Compute sin(x) (Answer in radians).",
+      "4. 求极限。答\u200B案：1",
+      "5. Solve x+1=43. Ａｎｓｗｅｒ：42",
+    ].join("\n"),
+  );
+  assert.ok(!obf.cleanText.includes("答案：B"));
+  assert.ok(!obf.cleanText.includes("f(x) + 1"));
+  assert.ok(obf.cleanText.includes("(Answer in radians)"));
+  assert.ok(!obf.cleanText.includes("答案：1"));
+  assert.ok(!obf.cleanText.includes("42"));
+  assert.equal(obf.strippedInlineCount, 4);
+
+  // Lowercase English prose `general solution:` / `your answer:` stay intact.
+  const prose = stripAnswerSpoilers(
+    "2. Find the general solution: y'' + 4y = 0.\nSubject to y(0) = 1, y'(0) = 0.\n3. Explain your answer:\n(a) Is f continuous?",
+  );
+  assert.equal(prose.strippedInlineCount, 0);
+  assert.ok(prose.cleanText.includes("y'' + 4y = 0."));
+  assert.ok(prose.cleanText.includes("Subject to y(0) = 1"));
+  assert.ok(prose.cleanText.includes("(a) Is f continuous?"));
+
+  // Differentiate stripSingleQuestionSolutionBlock (truncateAnswerSection=false) vs stripAnswerSpoilers (true).
+  const withTrailingKey = "1. 求导。\n2. 求积分。\n参考答案\n1. 2x\n2. x^2";
+  const singleOnly = stripSingleQuestionSolutionBlock(withTrailingKey);
+  const fullStrip = stripAnswerSpoilers(withTrailingKey);
+  assert.equal(singleOnly.strippedAnswerSection, false);
+  assert.ok(singleOnly.cleanText.includes("参考答案\n1. 2x"));
+  assert.equal(fullStrip.strippedAnswerSection, true);
+  assert.equal(fullStrip.cleanText, "1. 求导。\n2. 求积分。");
+});
+
+test("cover->A-variant running header stays unified, abbreviated answer headers never leak, and comparator/null-right/narrow-footer/whitespace stress stay safe", () => {
+  const fourPageSingle = splitMultiPaperBundle(
+    [
+      "2024年线性代数期末考试试卷\n（闭卷 120 分钟）",
+      "2024年线性代数期末考试试卷（A卷）\n1. (10分) 求行列式。\n2. (15分) 求逆矩阵。",
+      "2024年线性代数期末考试试卷（A卷） 第 2 页\n3. (20分) 求特征值。",
+      "参考答案\n1. 4\n2. A^-1\n3. λ=1,2",
+    ],
+    { bundleId: "la-4p" },
+  );
+  assert.equal(fourPageSingle.isMultiPaper, false);
+  assert.equal(fourPageSingle.paperCount, 1);
+  assert.equal(fourPageSingle.papers[0].questionCount, 3);
+  assert.equal(fourPageSingle.papers[0].hasAnswerKey, true);
+
+  const abbrevAnswerHeader = splitMultiPaperBundle(
+    [
+      "2023年高等数学期末考试试卷（A卷）\n1. (10分) 求极限。\n2. (15分) 求导数。",
+      "参考答案\n1. 1",
+      "2023年高等数学期末考试试卷 第 3 页\n2. 2x",
+    ],
+    { bundleId: "abbrev-ans" },
+  );
+  assert.equal(abbrevAnswerHeader.isMultiPaper, false);
+  assert.equal(abbrevAnswerHeader.paperCount, 1);
+  assert.ok(!abbrevAnswerHeader.papers[0].questionPages.join("\n").includes("2. 2x"));
+  assert.ok(abbrevAnswerHeader.papers[0].answerKeyText.includes("2. 2x"));
+
+  // Sentence ending with period does not false-split a paper mid-question.
+  const proseYear = splitMultiPaperBundle([
+    "2023 Final Exam\n1. Solve part (a).",
+    "Suppose a 2023 final score distribution has mean 75.\n2. Find the variance.",
+  ]);
+  assert.equal(proseYear.paperCount, 1);
+
+  // Null right falls back to width without dropping the line; narrow centered footer lands in footer.
+  const layout = reorderTwoColumnLines(
+    [
+      { x: 36, y: 90, width: 220, right: null, height: 12, text: "1. (10分) Q1" },
+      { x: 325, y: 90, width: 220, height: 12, text: "3. (10分) Q3" },
+      { x: 36, y: 140, width: 220, height: 12, text: "2. (10分) Q2" },
+      { x: 325, y: 140, width: 220, height: 12, text: "4. (10分) Q4" },
+      { x: 294.5, y: 780, width: 6, height: 10, text: "1" },
+    ],
+    595,
+  );
+  assert.equal(layout.isTwoColumn, true);
+  assert.equal(layout.footerCount, 1);
+  assert.equal(layout.lines[layout.lines.length - 1].text, "1");
+  assert.equal(layout.lines[0].text, "1. (10分) Q1");
+
+  // Strict weak ordering: all 6 permutations of overlapping y values yield identical order.
+  const pts = [
+    { x: 200, y: 100, width: 40, height: 12, text: "A" },
+    { x: 100, y: 105, width: 40, height: 12, text: "B" },
+    { x: 50, y: 110, width: 40, height: 12, text: "C" },
+  ];
+  const perms = [
+    [pts[0], pts[1], pts[2]],
+    [pts[0], pts[2], pts[1]],
+    [pts[1], pts[0], pts[2]],
+    [pts[1], pts[2], pts[0]],
+    [pts[2], pts[0], pts[1]],
+    [pts[2], pts[1], pts[0]],
+  ];
+  const baselineOrder = reorderTwoColumnLines(perms[0], 595).lines.map((l) => l.text);
+  for (const perm of perms.slice(1)) {
+    assert.deepEqual(reorderTwoColumnLines(perm, 595).lines.map((l) => l.text), baselineOrder);
+  }
+
+  // Whitespace stress must remain linear-time (no O(N^2) backtracking).
+  const t0 = Date.now();
+  stripAnswerSpoilers("1. Question stem" + " ".repeat(50000) + "end");
+  assert.ok(Date.now() - t0 < 200, "trailing answer scanner must stay linear on long whitespace");
 });
