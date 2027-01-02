@@ -122,6 +122,7 @@ D. 1/6
       expect(practicePrompt, isNot(contains(q1.maskedExplanation!)));
       expect(practicePrompt, isNot(contains('掷一枚均匀六面骰子')));
       expect(practicePrompt, contains('严禁直接剧透'));
+      expect(practicePrompt, contains('严禁调用终端或文件检索工具重读原卷'));
 
       // Single-question prompt helper also never leaks maskedAnswer / maskedExplanation.
       final qPrompt = EduMaterialIntakePipeline.buildQuestionPrompt(
@@ -133,8 +134,28 @@ D. 1/6
       );
       expect(qPrompt, contains('第 1 / 2 题'));
       expect(qPrompt, contains(q1.buildStudentPrompt()));
+      expect(qPrompt, contains('严禁调用终端或文件检索工具重读原文件'));
       expect(qPrompt, isNot(contains(q1.maskedAnswer!)));
       expect(qPrompt, isNot(contains(q1.maskedExplanation!)));
+
+      // Multi-hour / day / week review cycles format naturally and avoid marathon phrasing.
+      expect(EduMaterialIntakePipeline.formatReviewDuration(30), '30 分钟');
+      expect(EduMaterialIntakePipeline.formatReviewDuration(120), '2 小时');
+      expect(EduMaterialIntakePipeline.formatReviewDuration(360), '6 小时');
+      expect(EduMaterialIntakePipeline.formatReviewDuration(1440), '1 天');
+      expect(EduMaterialIntakePipeline.formatReviewDuration(2880), '2 天');
+      expect(EduMaterialIntakePipeline.formatReviewDuration(10080), '1 周');
+
+      final weekPrompt = EduMaterialIntakePipeline.buildQuestionPrompt(
+        subject: '高等数学',
+        question: q1,
+        questionIndex: 0,
+        totalQuestions: 2,
+        sprintMinutes: 10080,
+      );
+      expect(weekPrompt, contains('考前复习周期 1 周'));
+      expect(weekPrompt, contains('无需连续作答'));
+      expect(weekPrompt, isNot(contains('10080')));
 
       // Mode 2: whiteboardLecture — asks for dsh-board + say + cues + interactive lab without leaking answer.
       final boardPrompt = EduMaterialIntakePipeline.buildIntakePrompt(
@@ -333,7 +354,7 @@ D. 泰勒公式
 
       // Verify summaryMarkdown lists assisted, deferred, and not-reached items with ZERO answer leak.
       final summary = container.read(eduSprintControllerProvider)!.summaryMarkdown();
-      expect(summary, contains('高等数学 · 15 分钟冲刺复习单'));
+      expect(summary, contains('高等数学 · 15 分钟考前复习单'));
       expect(summary, contains('独立过：1 / 4 题'));
       expect(summary, contains('受助或有漏'));
       expect(summary, contains('第 ${q1.numberLabel} 题'));

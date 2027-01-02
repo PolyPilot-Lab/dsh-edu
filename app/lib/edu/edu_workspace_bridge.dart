@@ -382,8 +382,26 @@ abstract final class EduMaterialIntakePipeline {
     return '$prompt\n本题白板的 ledgerKey 请原样填写「$key」。';
   }
 
+  /// Formats a positive review duration in minutes into concise Chinese
+  /// (`30 分钟`, `2 小时`, `6 小时`, `1 天`, `2 天`, `1 周`).
+  static String formatReviewDuration(int minutes) {
+    if (minutes <= 0) return '0 分钟';
+    if (minutes >= 10080 && minutes % 10080 == 0) return '${minutes ~/ 10080} 周';
+    if (minutes >= 1440) {
+      final days = minutes ~/ 1440;
+      final remHours = (minutes % 1440) ~/ 60;
+      return remHours > 0 ? '$days 天 $remHours 小时' : '$days 天';
+    }
+    if (minutes >= 60) {
+      final hours = minutes ~/ 60;
+      final remMins = minutes % 60;
+      return remMins > 0 ? '$hours 小时 $remMins 分钟' : '$hours 小时';
+    }
+    return '$minutes 分钟';
+  }
+
   /// Builds a zero-answer-leak practice prompt for a specific [question] inside
-  /// a study or sprint session.
+  /// a study or exam-review session.
   static String buildQuestionPrompt({
     required String subject,
     required EduParsedQuestion question,
@@ -399,8 +417,12 @@ abstract final class EduMaterialIntakePipeline {
     }
     if (sprintMinutes != null && sprintMinutes > 0) {
       final key = eduLedgerKeyForQuestion(subject: effectiveSubject, question: question);
+      final durationText = formatReviewDuration(sprintMinutes);
+      final pacingLine = sprintMinutes >= 1440
+          ? '节奏：考前复习周期 $durationText（分阶段闭卷练习，无需连续作答）'
+          : '节奏：考前复习时长 $durationText（逐题闭卷练习）';
       buf
-        ..writeln('冲刺时间盒：$sprintMinutes 分钟（保持冷静节奏，一题一练）')
+        ..writeln(pacingLine)
         ..writeln('本题白板的 ledgerKey 请原样填写「$key」。');
     }
     buf
@@ -414,7 +436,10 @@ abstract final class EduMaterialIntakePipeline {
     }
     buf
       ..writeln()
-      ..write('参考答案已遮挡。请先等我作答或说出第一步思路，不要直接剧透答案或完整推导；卡住时每次只给 1 条最小提示。');
+      ..write(
+        '参考答案已离线遮挡，上方已提供完整题干。请直接首轮回复请我闭卷作答，严禁调用终端或文件检索工具重读原文件、翻查参考答案或提前写入学习账本；'
+        '请先等我作答或说出第一步思路，不要直接剧透答案或完整推导；卡住时每次只给 1 条最小提示。',
+      );
     return buf.toString();
   }
 
@@ -437,7 +462,12 @@ abstract final class EduMaterialIntakePipeline {
       );
     }
     if (sprintMinutes != null) {
-      buf.writeln('时间盒：本次开启 $sprintMinutes 分钟考前冲刺，按一题一节奏推进。');
+      final durationText = formatReviewDuration(sprintMinutes);
+      buf.writeln(
+        sprintMinutes >= 1440
+            ? '节奏：考前复习周期 $durationText，分阶段逐题闭卷练习。'
+            : '节奏：考前复习时长 $durationText，逐题闭卷练习。',
+      );
     }
 
     if (first != null) {
@@ -452,7 +482,10 @@ abstract final class EduMaterialIntakePipeline {
       }
       buf
         ..writeln()
-        ..write('要求：请先让我自己作答或说出第一步思路，严禁直接剧透参考答案、完整解析或后续题目；如我求助，每次只给 1 步最小启发提示。');
+        ..write(
+          '要求：上方已提供脱敏后的完整第 1 题题干，请直接首轮回复请我独立作答，严禁调用终端或文件检索工具重读原卷、翻查参考答案或提前写入学习账本；'
+          '请先让我自己作答或说出第一步思路，严禁直接剧透参考答案、完整解析或后续题目；如我求助，每次只给 1 步最小启发提示。',
+        );
       return buf.toString();
     }
 
@@ -497,7 +530,7 @@ abstract final class EduMaterialIntakePipeline {
       );
     }
     if (sprintMinutes != null) {
-      buf.writeln('节奏：控制在 $sprintMinutes 分钟冲刺时间盒内，精炼分步讲解。');
+      buf.writeln('节奏：结合 ${formatReviewDuration(sprintMinutes)} 考前复习安排，精炼分步讲解。');
     }
 
     if (first != null) {
@@ -828,8 +861,9 @@ final class EduActiveSprint {
     final deferred = deferredQuestions;
     final notReached = notReachedQuestions;
 
+    final durationTitle = EduMaterialIntakePipeline.formatReviewDuration(totalMinutes);
     final buf = StringBuffer()
-      ..writeln('## $subject · $totalMinutes 分钟冲刺复习单')
+      ..writeln('## $subject · $durationTitle考前复习单')
       ..writeln()
       ..writeln('- 用时：${_formatDuration(elapsedSec)}（剩余 ${_formatDuration(remSec)}）')
       ..writeln('- 独立过：${passed.length} / ${queue.length} 题')
@@ -840,7 +874,7 @@ final class EduActiveSprint {
     if (queue.isEmpty) {
       buf
         ..writeln()
-        ..write('本次冲刺队列为空，导入试卷或粘贴题目后即可开始。');
+        ..write('本次复习队列为空，导入试卷或粘贴题目后即可开始。');
       return buf.toString();
     }
 
@@ -942,6 +976,9 @@ final class EduActiveSprint {
 
   static String _formatDuration(int totalSeconds) {
     final clamped = totalSeconds < 0 ? 0 : totalSeconds;
+    if (clamped >= 86400) {
+      return EduMaterialIntakePipeline.formatReviewDuration((clamped + 59) ~/ 60);
+    }
     final hours = clamped ~/ 3600;
     final minutes = (clamped % 3600) ~/ 60;
     final seconds = clamped % 60;
@@ -1023,7 +1060,7 @@ class EduSprintController extends Notifier<EduActiveSprint?> {
         passed.add(q.id);
       }
     }
-    final effectiveMinutes = minutes < 1 ? 15 : minutes;
+    final effectiveMinutes = minutes < 1 ? 30 : minutes;
     final planned = planExamSprint(
       questions: allQuestions,
       minutes: effectiveMinutes,
@@ -1037,7 +1074,7 @@ class EduSprintController extends Notifier<EduActiveSprint?> {
     final cleanSubject = normalizeEduSubjectDisplayName(subject);
 
     state = EduActiveSprint(
-      subject: cleanSubject.isEmpty ? '考前冲刺' : cleanSubject,
+      subject: cleanSubject.isEmpty ? '考前复习' : cleanSubject,
       totalMinutes: effectiveMinutes,
       remainingSeconds: effectiveMinutes * 60,
       queue: List<EduParsedQuestion>.unmodifiable(queue),
