@@ -69,6 +69,7 @@ class EduBoardTilePalette {
     required this.accent,
     required this.onAccent,
     required this.accentSoft,
+    required this.onAccentSoft,
     required this.redCue,
     required this.laserCore,
     required this.pillBg,
@@ -91,6 +92,7 @@ class EduBoardTilePalette {
   final Color accent;
   final Color onAccent;
   final Color accentSoft;
+  final Color onAccentSoft;
   final Color redCue;
   final Color laserCore;
   final Color pillBg;
@@ -116,6 +118,7 @@ class EduBoardTilePalette {
       accent: Color(0xFF7CD9A6),
       onAccent: Color(0xFF0E221A),
       accentSoft: Color(0xFF214236),
+      onAccentSoft: Color(0xFFD4F5E3),
       redCue: Color(0xFFFF7A6B),
       laserCore: Color(0xFFFF4D4F),
       pillBg: Color(0xFF213A31),
@@ -138,6 +141,7 @@ class EduBoardTilePalette {
       accent: Color(0xFF2563EB),
       onAccent: Color(0xFFFFFFFF),
       accentSoft: Color(0xFFE5EEFF),
+      onAccentSoft: Color(0xFF1F4298),
       redCue: Color(0xFFDC352E),
       laserCore: Color(0xFFEF3B39),
       pillBg: Color(0xFFF1EADC),
@@ -160,6 +164,7 @@ class EduBoardTilePalette {
       accent: Color(0xFF2563EB),
       onAccent: Color(0xFFFFFFFF),
       accentSoft: Color(0xFFDCE9FF),
+      onAccentSoft: Color(0xFF1F4298),
       redCue: Color(0xFFDC352E),
       laserCore: Color(0xFFEF3B39),
       pillBg: Color(0xFFE6EFFB),
@@ -189,6 +194,7 @@ class EduBoardTilePalette {
             accent: studio.accent,
             onAccent: studio.onAccent,
             accentSoft: studio.accentContainer,
+            onAccentSoft: studio.onAccentContainer,
             redCue: studio.teacherRed,
             laserCore: studio.isDark ? base.laserCore : studio.accent,
             pillBg: studio.surfaceLow,

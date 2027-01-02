@@ -1,6 +1,8 @@
 import 'package:dsh_app/board/edu_board_ink.dart';
 import 'package:dsh_app/state/edu_desk_theme.dart';
 import 'package:dsh_app/ui/board/edu_board_hero_tile.dart';
+import 'package:dsh_app/ui/board/edu_closed_book_gate.dart';
+import 'package:dsh_app/ui/edu/edu_sprint_bar.dart';
 import 'package:dsh_app/ui/edu/edu_studio_tokens.dart';
 import 'package:dsh_app/ui/theme/glow_motion.dart';
 import 'package:dsh_app/ui/theme/theme.dart';
@@ -12,6 +14,60 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
+  for (final paper in EduPaper.values) {
+    testWidgets('resume and selected confidence use readable text on ${paper.name}', (tester) async {
+      final theme = applyEduStudioTheme(buildLightTheme(), paper: paper);
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: theme,
+          home: Scaffold(
+            body: ListView(
+              children: [
+                EduSprintBar(
+                  state: const EduSprintSessionState(
+                    subject: '数学',
+                    totalMinutes: 10,
+                    remainingSeconds: 58,
+                    currentIndex: 0,
+                    totalQuestions: 3,
+                    paused: true,
+                  ),
+                  onTogglePause: () {},
+                ),
+                const EduClosedBookGatePanel(
+                  task: EduClosedBookTask(
+                    variantKey: 'v',
+                    originalKey: 'o',
+                    stem: '1+1',
+                    kind: EduVariantKind.choice,
+                    options: ['1', '2'],
+                    correctOptionIndex: 1,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      final button = tester.widget<OutlinedButton>(find.byKey(const ValueKey('edu-sprint-bar-pause')));
+      final style = button.style!;
+      void check(Color text, Color fill) {
+        expect(text, theme.colorScheme.onPrimaryContainer);
+        expect(fill, theme.colorScheme.primaryContainer);
+        expect(contrastRatio(text, fill), greaterThanOrEqualTo(4.5));
+      }
+
+      check(style.foregroundColor!.resolve({})!, style.backgroundColor!.resolve({})!);
+      final sure = find.byKey(const ValueKey('edu-closed-book-conf-sure'));
+      await tester.ensureVisible(sure);
+      await tester.tap(sure);
+      await tester.pumpAndSettle();
+      final label = tester.widget<Text>(find.text('有把握'));
+      final fill = tester.widget<Material>(find.descendant(of: sure, matching: find.byType(Material)).first);
+      check(label.style!.color!, fill.color!);
+    });
+  }
+
   testWidgets('board preview, grid and split rail follow all eight desk palettes', (tester) async {
     final backgrounds = <int>{};
     for (final theme in [

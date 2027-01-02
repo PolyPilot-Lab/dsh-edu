@@ -383,7 +383,7 @@ class EduSprintBar extends StatelessWidget {
               },
         style: OutlinedButton.styleFrom(
           backgroundColor: state.paused ? palette.accentSoft : palette.secondaryBtnBg,
-          foregroundColor: state.paused ? palette.accent : palette.inkPrimary,
+          foregroundColor: state.paused ? palette.onAccentSoft : palette.inkPrimary,
           side: BorderSide(color: state.paused ? palette.accent.withValues(alpha: 0.6) : palette.secondaryBtnBorder),
           minimumSize: Size(0, compact ? 34 : 36),
           padding: EdgeInsets.symmetric(horizontal: compact ? 10 : 12, vertical: 6),
