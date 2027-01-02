@@ -141,37 +141,57 @@ void main() {
   EduBoardCard card(WidgetTester tester, String id) =>
       tester.widgetList<EduBoardCard>(find.byType(EduBoardCard)).singleWhere((c) => c.step.id == id);
 
-  for (final explicit in [false, true]) {
-    testWidgets('locked predictions gate closed-book answers before and after a retry (explicit=$explicit)', (
-      tester,
-    ) async {
+  testWidgets('a generated recap uses the solution only between unlocking and retrying', (tester) async {
+    await mount(tester, page([_prediction], autoStart: false, ledgerKey: '数学/极限'));
+    final gate = find.byKey(const ValueKey('edu-board-closed-book'));
+    expect(skip, findsOneWidget);
+    expect(gate, findsNothing);
+    expect(card(tester, 'p').onOpenClosedBook, isNull);
+    await tester.tap(skip);
+    await tester.pump();
+    expect(gate, findsOneWidget);
+    final staleOpen = card(tester, 'p').onOpenClosedBook!;
+    await tester.tap(gate);
+    await tester.pumpAndSettle();
+    final panel = find.byType(EduClosedBookGatePanel);
+    final task = tester.widget<EduClosedBookGatePanel>(panel).task;
+    expect(task.hint, contains(_secret));
+    expect(task.referencePoints, contains(_secret));
+    Navigator.of(tester.element(panel)).pop();
+    await tester.pumpAndSettle();
+    await tester.tap(reset);
+    await tester.pump();
+    expect(gate, findsNothing);
+    staleOpen();
+    await tester.pumpAndSettle();
+    expect(panel, findsNothing);
+  });
+
+  for (final hint in [null, '变式题自己的提示']) {
+    testWidgets('a separate variant never borrows a locked explanation (hint=$hint)', (tester) async {
       final step = {
         ..._prediction,
-        if (explicit) 'closedBook': {'variantKey': 'v', 'stem': '请独立推导', 'expectedAnswer': '2'},
+        'closedBook': {'variantKey': 'v', 'stem': '请独立推导', 'expectedAnswer': '2', 'hint': ?hint},
       };
       await mount(tester, page([step], autoStart: false, ledgerKey: '数学/极限'));
       final gate = find.byKey(const ValueKey('edu-board-closed-book'));
-      expect(skip, findsOneWidget);
-      expect(gate, findsNothing);
-      expect(card(tester, 'p').onOpenClosedBook, isNull);
+      final panel = find.byType(EduClosedBookGatePanel);
+      Future<void> checkHint(String? expected) async {
+        await tester.tap(gate);
+        await tester.pumpAndSettle();
+        expect(tester.widget<EduClosedBookGatePanel>(panel).task.hint, expected);
+        Navigator.of(tester.element(panel)).pop();
+        await tester.pumpAndSettle();
+      }
+
+      expect(card(tester, 'p').onOpenClosedBook, isNotNull);
+      await checkHint(hint);
       await tester.tap(skip);
       await tester.pump();
-      expect(gate, findsOneWidget);
-      final staleOpen = card(tester, 'p').onOpenClosedBook!;
-      await tester.tap(gate);
-      await tester.pumpAndSettle();
-      final panel = find.byType(EduClosedBookGatePanel);
-      final task = tester.widget<EduClosedBookGatePanel>(panel).task;
-      expect(task.hint, contains(_secret));
-      if (!explicit) expect(task.referencePoints, contains(_secret));
-      Navigator.of(tester.element(panel)).pop();
-      await tester.pumpAndSettle();
+      await checkHint(hint ?? _prediction['why'] as String);
       await tester.tap(reset);
       await tester.pump();
-      expect(gate, findsNothing);
-      staleOpen();
-      await tester.pumpAndSettle();
-      expect(panel, findsNothing);
+      await checkHint(hint);
     });
   }
 

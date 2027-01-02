@@ -478,11 +478,11 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     return merged;
   }
 
-  // Both an explicit retest (fallback hint) and a derived one (reference
-  // points) may contain the explanation hidden behind the prediction.
+  // Independent variants have their own content. Only the generated recap
+  // needs to read the original step's protected solution.
   bool _hasClosedBookFor(EduBoardStep step) =>
-      !_locked(step) &&
-      (step.closedBook != null || (step.order == _doc.steps.length - 1 && (_doc.ledgerKey?.trim().isNotEmpty ?? false)));
+      step.closedBook != null ||
+      (!_locked(step) && step.order == _doc.steps.length - 1 && (_doc.ledgerKey?.trim().isNotEmpty ?? false));
 
   void _onCueOverlayChanged() {
     final nextCount = _cueOverlay.length;
@@ -2968,7 +2968,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
         expectedAnswer: spec.expectedAnswer,
         referencePoints: spec.referencePoints,
         structureNote: spec.structureNote,
-        hint: spec.hint ?? step.why,
+        hint: spec.hint ?? (_locked(step) ? null : step.why),
       );
     }
     final key = canonicalOriginalKey;
@@ -2996,7 +2996,8 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
 
     final board = _doc;
     final gen = _restoreGeneration;
-    bool current() => mounted && _ownsRestore(gen) && identical(board, _doc) && !_locked(step);
+    final locked = _locked(step);
+    bool current() => mounted && _ownsRestore(gen) && identical(board, _doc) && _locked(step) == locked;
     if (!current()) return;
     final save = widget.study?.openGate(_archiveDoc);
     final anonymous = step.closedBook?.anonymousKeyFor(task.originalKey) == task.variantKey;
