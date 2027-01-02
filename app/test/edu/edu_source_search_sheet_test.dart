@@ -259,6 +259,7 @@ void main() {
           child: _wrap(
             EduStudyDesk(
               connected: true,
+              subjects: const [EduDeskSubjectChip(id: 'math', name: '数学', materialCount: 1)],
               onToggleStepHint: () => hintToggles++,
               onSearchSource: () => sourceOpens++,
               onStartSprint: () => sprintOpens++,
