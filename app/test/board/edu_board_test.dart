@@ -348,9 +348,17 @@ void main() {
         ..end();
       canvas().onInkChanged();
       await tester.pump();
-      final cam = canvas().cameraListenable!.value;
-      canvas().onCameraChanged(cam.zoomAround(const Offset(640, 400), cam.zoom * 1.25));
+      final beforeZoom = canvas().cameraListenable!.value.zoom;
+      final left = await tester.startGesture(const Offset(580, 400));
+      final right = await tester.startGesture(const Offset(700, 400));
+      await tester.pump(const Duration(milliseconds: 24));
+      await left.moveBy(const Offset(-40, 0));
+      await right.moveBy(const Offset(40, 0));
+      await tester.pump(const Duration(milliseconds: 24));
+      await left.up();
+      await right.up();
       await tester.pumpAndSettle();
+      expect(canvas().cameraListenable!.value.zoom, greaterThan(beforeZoom));
 
       for (final size in const [Size(760, 800), Size(800, 1280), Size(1280, 800)]) {
         tester.view.physicalSize = size;

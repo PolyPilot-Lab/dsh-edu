@@ -723,10 +723,12 @@ void main() {
       await tester.pumpAndSettle();
       expect(_canvas(tester).layout.steps.keys, ['s1', 's2', 's3', 's4']);
 
+      expect(find.text('第一步先看二次函数。'), findsNothing);
       // User taps 开始讲解 while focused on step 1 -> unreached steps 2..4 hide immediately.
       await tester.tap(find.byKey(const ValueKey('edu-board-autoplay')));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 100));
+      expect(find.text('第一步先看二次函数。'), findsOneWidget);
       expect(_canvas(tester).layout.steps.keys, ['s1']);
       expect(_canvas(tester).layout.columns, hasLength(1));
       expect(_card('s2'), findsNothing);

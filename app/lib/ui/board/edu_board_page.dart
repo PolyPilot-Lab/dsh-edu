@@ -355,6 +355,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
   late final ThemeData _boardLightTheme = buildLightTheme();
   late final ThemeData _boardDarkTheme = buildDarkTheme();
   bool _showInk = true;
+  EduStrokeShape _strokeShape = EduStrokeShape.freehand;
   bool _stylusOnly = false;
   GlobalKey _voiceDockKey = GlobalKey();
   bool _penCaseOnRight = false;
@@ -1642,18 +1643,34 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     }
     _lastFocusedIndex = clamped;
 
-    _animateTo(
-      EduBoardCamera.followRect(
-        targetRect,
-        _viewport,
-        current: _camera,
-        previousColumn: previousColumn,
-        topInset: _focusTopInset,
-        bottomInset: _focusBottomInset,
-        gap: layout.columnGap,
-      ),
-      instant: instant,
+    final target = EduBoardCamera.followRect(
+      targetRect,
+      _viewport,
+      current: _camera,
+      previousColumn: previousColumn,
+      topInset: _focusTopInset,
+      bottomInset: _focusBottomInset,
+      gap: layout.columnGap,
     );
+    _animateTo(_clearPenCase(target, targetRect), instant: instant);
+  }
+
+  // Keep the existing framing on wide screens. On phones the dock occupies
+  // 56 logical pixels on one side, so fit the focused card beside it.
+  EduBoardCamera _clearPenCase(EduBoardCamera camera, Rect rect) {
+    final left = _penCaseOnRight ? 8.0 : 64.0;
+    final right = _viewport.width - (_penCaseOnRight ? 64.0 : 8.0);
+    if (right <= left || rect.isEmpty) return camera;
+    final width = rect.width * camera.zoom;
+    final fitted = width > right - left
+        ? camera.zoomAround(camera.worldToScreen(rect.topCenter), (right - left) / width)
+        : camera;
+    // At the zoom floor a wide overview can need the entire screen. Keep
+    // it centered so flipping the dock uncovers each edge without cropping it.
+    if (rect.width * fitted.zoom > right - left + 0.001) return camera;
+    final x = fitted.worldToScreen(rect.topLeft).dx;
+    final maxX = math.max(left, right - rect.width * fitted.zoom);
+    return fitted.translateBy(Offset(x.clamp(left, maxX) - x, 0));
   }
 
   void _toggleOverview() {
@@ -1664,26 +1681,33 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
       return;
     }
     if (_viewport.width <= 0 || _viewport.height <= 0) return;
-    var bounds = _layout.bounds;
-    if (_showInk) {
-      if (_ink.bounds() case final inkBounds?) {
-        bounds = bounds.expandToInclude(inkBounds);
-      }
-    }
     setState(() {
       _overview = true;
       _detached = true;
       _tool = EduBoardTool.pan;
     });
-    _animateTo(
-      EduBoardCamera.fitBounds(
-        bounds,
-        _viewport,
-        topInset: 54,
-        bottomInset: 68,
-        pad: 18,
-      ),
-    );
+    _fitOverview();
+  }
+
+  void _fitOverview() {
+    final cards = _layout.bounds;
+    var bounds = cards;
+    if (_showInk) {
+      if (_ink.bounds() case final inkBounds?) {
+        bounds = bounds.expandToInclude(inkBounds);
+      }
+    }
+    final target = EduBoardCamera.fitBounds(bounds, _viewport, topInset: 54, bottomInset: 68, pad: 18);
+    // At minimum zoom the outer ink may no longer fit. Keep the columns
+    // visible first, shifting only as far as necessary to show both edges.
+    if (bounds.width * target.zoom > _viewport.width && cards.width * target.zoom <= _viewport.width) {
+      final start = target.worldToScreen(cards.topLeft).dx;
+      final end = target.worldToScreen(cards.topRight).dx;
+      final shift = start < 0 ? -start : math.min(0.0, _viewport.width - end);
+      _animateTo(_clearPenCase(target.translateBy(Offset(shift, 0)), cards));
+    } else {
+      _animateTo(_clearPenCase(target, bounds));
+    }
   }
 
   void _cycleSurface() {
@@ -1774,6 +1798,18 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
 
   void _stopBoardSpeech() {
     if (_ownsSpeech) _readAloud.stop();
+  }
+
+  int? get _nextManualIndex {
+    final from = math.max(_activeIndex, _pendingManualTargetIndex ?? _activeIndex);
+    if (from + 1 >= _doc.steps.length || _locked(_doc.steps[from])) return null;
+    return from + 1;
+  }
+
+  void _switchToNextStep() {
+    // A second tap can arrive before the toolbar rebuilds for a pending prediction.
+    final next = _nextManualIndex;
+    if (next != null) _switchStepManually(next);
   }
 
   void _switchStepManually(int index, {bool replayWriting = true}) {
@@ -1998,6 +2034,13 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
   void _changePrediction(EduBoardStep step, EduPredictResponse response, bool unlocked) {
     final previous = _unlockedPredictions[step.id];
     if (unlocked ? !response.revealed || previous != null : !identical(previous, response)) return;
+
+    // Keep the shared ledger write available for a fresh tap. Answering
+    // again before approval must not revive the old selection or its audio.
+    final target = _pendingManualTargetIndex ?? _pendingAdvance?.$1.toIndex;
+    if (!unlocked && target != null && _activeIndex <= step.order && step.order < target) {
+      _stopAutoPlay();
+    }
 
     final player = _player;
     final active = player?.currentStepId == step.id;
@@ -3608,7 +3651,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
             surface: _surface,
             inkWeight: _inkWeight,
             showInk: _showInk,
-            strokeShape: EduStrokeShape.freehand,
+            strokeShape: _strokeShape,
             stylusOnly: _stylusOnly,
             quickStylusTool: _lastPenTool,
             branchLinks: _effectiveBranchLinks,
@@ -3681,7 +3724,11 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
             onLassoHits: (_) {},
             onViewportChanged: (size) {
               setState(() => _viewport = size);
-              if (!_detached) _focusStep(_activeIndex, instant: true);
+              if (_overview) {
+                _fitOverview();
+              } else if (!_detached) {
+                _focusStep(_activeIndex, instant: true);
+              }
             },
             cardBuilder: (context, step, active) {
               final revision = _contentRevision;
@@ -4396,6 +4443,11 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
                         onTap: () {
                           Feel.tick();
                           setState(() => _penCaseOnRight = !_penCaseOnRight);
+                          if (_overview) {
+                            _fitOverview();
+                          } else if (!_detached) {
+                            _focusStep(_activeIndex);
+                          }
                         },
                       ),
                     ],
@@ -4708,6 +4760,19 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
                                       ),
                                     ),
                                   const SizedBox(width: 6),
+                                  _InlinePillChip(
+                                    key: const ValueKey('ink-stroke-shape'),
+                                    label: _strokeShape.label,
+                                    selected: _strokeShape != EduStrokeShape.freehand,
+                                    accent: chromeAccent,
+                                    fg: chromeFg,
+                                    border: chromeBorder,
+                                    onTap: () {
+                                      Feel.tick();
+                                      setState(() => _strokeShape = _strokeShape.next());
+                                    },
+                                  ),
+                                  const SizedBox(width: 4),
                                 ],
                                 _InlinePillChip(
                                   key: const ValueKey('tool-stylus-only'),
@@ -4783,22 +4848,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
                                   icon: AppIcons.forward,
                                   tooltip: '下一步',
                                   fg: chromeFg,
-                                  onTap:
-                                      ((_pendingManualTargetIndex != null && _pendingManualTargetIndex! > _activeIndex
-                                                  ? _pendingManualTargetIndex!
-                                                  : _activeIndex) +
-                                              1) <
-                                          _doc.steps.length
-                                      ? () {
-                                          final nextIdx =
-                                              (_pendingManualTargetIndex != null &&
-                                                      _pendingManualTargetIndex! > _activeIndex
-                                                  ? _pendingManualTargetIndex!
-                                                  : _activeIndex) +
-                                              1;
-                                          _switchStepManually(nextIdx);
-                                        }
-                                      : null,
+                                  onTap: _nextManualIndex == null ? null : _switchToNextStep,
                                 ),
                               ],
                             ),
@@ -4966,22 +5016,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
                                     visualDensity: VisualDensity.compact,
                                     padding: EdgeInsets.symmetric(horizontal: narrow ? 9 : 12, vertical: 6),
                                   ),
-                                  onPressed:
-                                      ((_pendingManualTargetIndex != null && _pendingManualTargetIndex! > _activeIndex
-                                                  ? _pendingManualTargetIndex!
-                                                  : _activeIndex) +
-                                              1) <
-                                          _doc.steps.length
-                                      ? () {
-                                          final nextIdx =
-                                              (_pendingManualTargetIndex != null &&
-                                                      _pendingManualTargetIndex! > _activeIndex
-                                                  ? _pendingManualTargetIndex!
-                                                  : _activeIndex) +
-                                              1;
-                                          _switchStepManually(nextIdx);
-                                        }
-                                      : null,
+                                  onPressed: _nextManualIndex == null ? null : _switchToNextStep,
                                   child: Text(
                                     _activeIndex + 1 < _revealedCount
                                         ? '下一步'
@@ -5198,4 +5233,3 @@ class _SmallIconKey extends StatelessWidget {
     );
   }
 }
-
