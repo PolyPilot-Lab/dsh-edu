@@ -243,6 +243,33 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
     });
 
+    testWidgets('scratchpad pen contact replaces an inverted hover without another hover event', (tester) async {
+      await _mountBoard(tester, scratchpad: true);
+      await tester.tap(find.byKey(EduBoardScratchpad.toggleKey('s1')));
+      await tester.pumpAndSettle();
+      final sheet = find.byKey(EduBoardScratchpad.canvasKey('s1'));
+      final center = tester.getCenter(sheet);
+      double cursorRadius() {
+        final plot = find.descendant(of: sheet, matching: find.byType(CustomPaint)).first;
+        final canvas = TestRecordingCanvas();
+        tester.widget<CustomPaint>(plot).painter!.paint(canvas, tester.getSize(plot));
+        return canvas.invocations.lastWhere((e) => e.invocation.memberName == #drawCircle)
+            .invocation.positionalArguments[1] as double;
+      }
+
+      tester.binding.handlePointerEvent(PointerHoverEvent(kind: PointerDeviceKind.invertedStylus, position: center));
+      await tester.pump();
+      expect(cursorRadius(), 16);
+      final eraser = await tester.startGesture(center, kind: PointerDeviceKind.invertedStylus);
+      await eraser.up();
+      await tester.pump();
+      final pen = await tester.startGesture(center, kind: PointerDeviceKind.stylus);
+      await tester.pump();
+      expect(cursorRadius(), lessThan(5));
+      await pen.up();
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+
     testWidgets('inverted stylus passes real pressure into eraser radius on canvas and scratchpad', (tester) async {
       await _mountBoard(tester, scratchpad: true);
       final canvasRect = tester.getRect(find.byType(EduBoardCanvas));

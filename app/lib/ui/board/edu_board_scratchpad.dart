@@ -261,6 +261,7 @@ class _EduBoardScratchpadState extends State<EduBoardScratchpad> {
       _drawing = true;
       _activeTip = local;
       _hoverPos = null;
+      _hoverIsInvertedStylus = false;
       _inkVersion++;
     });
   }
