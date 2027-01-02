@@ -3513,14 +3513,29 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
               edu: edu,
             );
             final headerHeight = ChatChrome.headerHeightOf(railContext, typing: typing);
-            final sprintTextScale = MediaQuery.textScalerOf(railContext).scale(1.0);
-            final sprintHasPreview = (activeSprint?.nextQuestionPreview?.trim().isNotEmpty ?? false);
-            final sprintWideBar = !splitActive && MediaQuery.sizeOf(railContext).width >= 640 * sprintTextScale;
-            final sprintTopInset = activeSprint == null
+            final sprintState = activeSprint == null
+                ? null
+                : EduSprintSessionState(
+                    subject: activeSprint.subject,
+                    totalMinutes: activeSprint.totalMinutes,
+                    remainingSeconds: activeSprint.remainingSeconds,
+                    currentIndex: activeSprint.currentIndex,
+                    totalQuestions: activeSprint.totalQuestions,
+                    independentPassed: activeSprint.passedIds.length,
+                    assistedCount: activeSprint.assistedIds.length,
+                    paused: activeSprint.paused,
+                    nextQuestionPreview: activeSprint.nextQuestionPreview,
+                  );
+            final sprintTopInset = sprintState == null
                 ? 0.0
-                : sprintWideBar
-                ? ((sprintHasPreview ? 96.0 : 72.0) * sprintTextScale).clamp(72.0, 128.0)
-                : ((sprintHasPreview ? 140.0 : 116.0) * sprintTextScale).clamp(116.0, 180.0);
+                : EduSprintBar.estimatedTopInset(
+                    state: sprintState,
+                    barOuterWidth: splitActive
+                        ? 384.0
+                        : math.min(math.max(0.0, MediaQuery.sizeOf(railContext).width - 24.0), AppSpace.floatingWidth),
+                    textScale: MediaQuery.textScalerOf(railContext).scale(1.0),
+                    showEarlySummary: !sprintState.isLastQuestion,
+                  );
             final chatHeader = ChatHeader(
               hideDeskTitle: edu && sessionId == null && connected && !failureCard,
               scrolledUnder: sessionId == null ? null : _edges.scrolledUnder,
@@ -3557,7 +3572,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                       grouped: true,
                     ),
             );
-            final headerWidget = activeSprint == null
+            final headerWidget = activeSprint == null || sprintState == null
                 ? chatHeader
                 : Column(
                     mainAxisSize: MainAxisSize.min,
@@ -3570,17 +3585,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                           child: ConstrainedBox(
                             constraints: const BoxConstraints(maxWidth: AppSpace.floatingWidth),
                             child: EduSprintBar(
-                              state: EduSprintSessionState(
-                                subject: activeSprint.subject,
-                                totalMinutes: activeSprint.totalMinutes,
-                                remainingSeconds: activeSprint.remainingSeconds,
-                                currentIndex: activeSprint.currentIndex,
-                                totalQuestions: activeSprint.totalQuestions,
-                                independentPassed: activeSprint.passedIds.length,
-                                assistedCount: activeSprint.assistedIds.length,
-                                paused: activeSprint.paused,
-                                nextQuestionPreview: activeSprint.nextQuestionPreview,
-                              ),
+                              state: sprintState,
                               surface: splitVisual ? activeSurface : null,
                               onTogglePause: () => ref.read(eduSprintControllerProvider.notifier).togglePause(),
                               onDefer: () {
