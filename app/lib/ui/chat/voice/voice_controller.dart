@@ -73,6 +73,25 @@ class _VoiceTarget {
   bool current(DshClient? active) => identical(client, active) && identical(generation, client.mux.generation);
 }
 
+// The event stream is shared, and native cancel is not scoped to a caller.
+// Keep its acknowledgement even when the previous controller is disposed.
+class _VoiceBridgeLease {
+  static final _leases = Expando<_VoiceBridgeLease>();
+  static final _platform = _VoiceBridgeLease();
+
+  static _VoiceBridgeLease of(VoiceBridge bridge) =>
+      bridge is MethodChannelVoiceBridge ? _platform : _leases[bridge] ??= _VoiceBridgeLease();
+
+  VoiceInputController? owner;
+  Future<void>? cleanup;
+
+  Future<void> cancel(VoiceBridge bridge) => cleanup ??= Future<void>.sync(bridge.cancel)
+      .catchError((Object _) {
+        // The bridge may already have detached.
+      })
+      .whenComplete(() => cleanup = null);
+}
+
 class VoiceInputController extends ChangeNotifier with WidgetsBindingObserver {
   VoiceInputController({
     required this.input,
@@ -158,6 +177,9 @@ class VoiceInputController extends ChangeNotifier with WidgetsBindingObserver {
   final bool _observing;
   void Function(VoiceMessage message)? onMessage;
 
+  /// Only changes made by this dictation, including a cancelled draft's restore.
+  ValueChanged<String>? onDraftChanged;
+
   /// A dictation put its words in the composer (usage statistics).
   final VoidCallback? onRecognized;
   final level = ValueNotifier<double>(0);
@@ -169,6 +191,7 @@ class VoiceInputController extends ChangeNotifier with WidgetsBindingObserver {
   MuxGeneration? _probedGeneration;
   Future<void>? _refreshing;
   Future<void>? _cancelling;
+  late final _lease = _VoiceBridgeLease.of(bridge);
   int _catalogProbe = 0;
   bool _disposed = false;
   bool _foreground = true;
@@ -292,20 +315,28 @@ class VoiceInputController extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   Future<void> start({bool hold = false}) async {
-    if (_cancelling case final pending?) {
-      // A queued hold could start after the finger has already lifted.
-      if (hold) return;
-      await pending;
-    }
     if (active || _disposed || !_foreground) return;
+    if (hold && _lease.cleanup != null) return;
     final operation = ++_operation;
-    _holding = hold;
     _fallbackTried = false;
     _switching = false;
     _runClient = client();
     _runInputOwner = _inputOwner();
     _runGeneration = _runClient?.mux.generation;
+    final previous = _lease.owner;
+    _lease.owner = this;
+    if (previous != null) unawaited(previous.cancel());
+    if (!identical(_lease.owner, this)) return;
+    _holding = hold;
     _setPhase(VoicePhase.starting);
+    // Reserve the operation before waiting: cancel, releaseHold and a third
+    // claimant must be able to invalidate this start during the handoff.
+    if (_lease.cleanup case final pending?) await pending;
+    if (!_current(operation)) return;
+    if (!_foreground || !_hostCurrent) {
+      await cancel();
+      return;
+    }
     final VoicePermission permission;
     _requestingPermission = true;
     try {
@@ -577,9 +608,7 @@ class VoiceInputController extends ChangeNotifier with WidgetsBindingObserver {
     _restoreDraft();
     _heard = '';
     _setPhase(VoicePhase.starting);
-    try {
-      await bridge.cancel();
-    } catch (_) {}
+    await _lease.cancel(bridge);
     if (!_current(operation)) return;
     if (!_hostCurrent) {
       _finish();
@@ -613,7 +642,7 @@ class VoiceInputController extends ChangeNotifier with WidgetsBindingObserver {
     if (_engine == VoiceEngine.system) {
       _finalTimeout = Timer(const Duration(seconds: 6), () {
         if (!_current(operation) || _engine != VoiceEngine.system) return;
-        unawaited(bridge.cancel());
+        unawaited(_lease.cancel(bridge));
         _completeSystem(_heard);
       });
       try {
@@ -681,16 +710,24 @@ class VoiceInputController extends ChangeNotifier with WidgetsBindingObserver {
     _base = value;
     _baseTokens = controller is MentionTextController ? controller.tokens : const [];
     _draftText = value.text;
+    controller.addListener(_checkDraft);
     _anchorStart = value.selection.isValid ? value.selection.start : value.text.length;
     _anchorEnd = value.selection.isValid ? value.selection.end : value.text.length;
     _heard = '';
   }
 
+  void _checkDraft() {
+    // Editing away and back to the same text does not give ownership back.
+    if (input.text != _draftText) _draftText = null;
+  }
+
   void _writeDraft(TextEditingValue next, {String? inserted}) {
     final controller = input;
+    final changed = controller.text != next.text;
+    // Clearing the style notifies listeners while the old text is still there.
+    if (controller is MentionTextController) controller.provisional = TextRange.empty;
     _draftText = next.text;
     if (controller is MentionTextController) {
-      controller.provisional = TextRange.empty;
       controller.setDictationValue(
         next,
         _baseTokens,
@@ -699,6 +736,7 @@ class VoiceInputController extends ChangeNotifier with WidgetsBindingObserver {
     } else {
       controller.value = next;
     }
+    if (changed && _draftText == next.text) onDraftChanged?.call(next.text);
   }
 
   void _restoreDraft() {
@@ -709,17 +747,17 @@ class VoiceInputController extends ChangeNotifier with WidgetsBindingObserver {
 
   bool get cancelling => _cancelling != null;
 
+  /// The host has reassigned the input, even if its text happens to match.
+  Future<void> cancelForInputChange() {
+    _draftText = null;
+    return cancel();
+  }
+
   Future<void> cancel() {
-    if (_cancelling case final pending?) return pending;
-    if (!active) return Future<void>.value();
+    if (!active) return _cancelling ?? Future<void>.value();
     if (_phase == VoicePhase.listening) Feel.moment(Haptic.micOff, Cue.micOff);
+    final done = _cancelling ??= _lease.cancel(bridge).whenComplete(() => _cancelling = null);
     _restoreDraft();
-    final done = Future<void>.sync(bridge.cancel)
-        .catchError((Object _) {
-          // The bridge may already have detached.
-        })
-        .whenComplete(() => _cancelling = null);
-    _cancelling = done;
     _finish();
     return done;
   }
@@ -821,6 +859,8 @@ class VoiceInputController extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   void _finish() {
+    if (identical(_lease.owner, this)) _lease.owner = null;
+    input.removeListener(_checkDraft);
     _stopLive();
     // Not heard after all (failed, empty, too short): the draft goes back.
     if (_liveShown) _restoreDraft();
@@ -874,8 +914,10 @@ class VoiceInputController extends ChangeNotifier with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    input.removeListener(_checkDraft);
     if (active) {
-      unawaited(bridge.cancel().catchError((_) {}));
+      if (identical(_lease.owner, this)) _lease.owner = null;
+      unawaited(_lease.cancel(bridge));
     }
     _operation++;
     _disposed = true;

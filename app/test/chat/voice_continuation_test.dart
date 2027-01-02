@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:dsh_app/state/voice_settings.dart';
+import 'package:dsh_app/ui/chat/mention/mention_text_controller.dart';
 import 'package:dsh_app/ui/chat/voice/voice_bridge.dart';
 import 'package:dsh_app/ui/chat/voice/voice_controller.dart';
 import 'package:dsh_client/dsh_client.dart';
@@ -331,6 +332,51 @@ void main() {
     await release;
     await next;
     expect(rig.bridge.calls.where((s) => s.startsWith('recorder:')), hasLength(2));
+  });
+
+  testWidgets('only the last bridge claimant can start after disposal and a slow cancel', (tester) async {
+    final bridge = _Bridge();
+    VoiceInputController controller() {
+      final input = TextEditingController();
+      addTearDown(input.dispose);
+      return VoiceInputController(input: input, bridge: bridge, client: () => null, observeLifecycle: false);
+    }
+
+    final first = controller();
+    final second = controller();
+    final last = controller();
+    addTearDown(second.dispose);
+    addTearDown(last.dispose);
+    await first.start();
+    final gate = bridge.cancelGate = Completer<void>();
+    first.dispose();
+    final waiting = second.start();
+    final takeover = last.start();
+    await tester.pump();
+    expect(bridge.calls, ['permission', 'recognizer', 'cancel']);
+    expect(second.active, isFalse);
+    expect(last.phase, VoicePhase.starting);
+    gate.complete();
+    await Future.wait([waiting, takeover]);
+    expect(bridge.calls, ['permission', 'recognizer', 'cancel', 'permission', 'recognizer']);
+    bridge.emit(const VoiceFinal('last'));
+    await tester.pump();
+    expect(second.input.text, isEmpty);
+    expect(last.input.text, 'last');
+  });
+
+  testWidgets('clearing provisional mention styling does not relinquish draft ownership', (tester) async {
+    final bridge = _Bridge();
+    final input = MentionTextController();
+    final voice = VoiceInputController(input: input, bridge: bridge, client: () => null, observeLifecycle: false);
+    addTearDown(input.dispose);
+    addTearDown(voice.dispose);
+    await voice.start();
+    bridge.emit(const VoicePartial('one'));
+    bridge.emit(const VoicePartial('two'));
+    bridge.emit(const VoiceFinal('three'));
+    await tester.pump();
+    expect(input.text, 'three');
   });
 
   testWidgets('late mode load from a canceled attempt cannot change new explicit system routing', (tester) async {

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:dsh_app/speech/read_aloud.dart';
 import 'package:dsh_app/ui/chat/voice/voice_bridge.dart';
 import 'package:dsh_app/ui/chat/voice/voice_controller.dart';
@@ -7,6 +9,16 @@ import 'package:flutter_test/flutter_test.dart';
 
 import '../chat/support/composer_fakes.dart';
 import '../chat/support/harness.dart';
+
+class _SlowCancelBridge extends FakeVoiceBridge {
+  final cleanup = Completer<void>();
+
+  @override
+  Future<void> cancel() async {
+    await super.cancel();
+    await cleanup.future;
+  }
+}
 
 class _TrackingReadAloud extends ReadAloudController {
   int stopCalls = 0;
@@ -31,6 +43,130 @@ void main() {
     client: () => null,
     observeLifecycle: false,
   );
+
+  testWidgets('chat and education take turns on the same bridge without cross-writing', (tester) async {
+    final bridge = FakeVoiceBridge();
+    final chatInput = TextEditingController(text: 'chat');
+    final input = TextEditingController(text: 'answer');
+    final chat = makeVoice(chatInput, bridge);
+    addTearDown(chatInput.dispose);
+    addTearDown(input.dispose);
+    addTearDown(chat.dispose);
+    await tester.pumpWidget(
+      testApp(
+        Scaffold(body: EduDictationMicButton(controller: input, controllerFactory: (c, _) => makeVoice(c, bridge))),
+      ),
+    );
+    await pumpFrames(tester);
+    await chat.start();
+    bridge.emit(const VoicePartial('temporary'));
+    await tester.pump();
+    await tester.tap(find.byKey(EduDictationMicButton.micButtonKey));
+    await pumpFrames(tester);
+    bridge.emit(const VoicePartial('education'));
+    await tester.pump();
+    expect(chatInput.text, 'chat');
+    expect(chat.active, isFalse);
+    expect(input.text, 'answer education');
+    expect(EduDictationArbiter.isBusy(chatInput), isFalse);
+    expect(EduDictationArbiter.isBusy(input), isTrue);
+
+    await chat.start();
+    bridge.emit(const VoiceFinal('message'));
+    await pumpFrames(tester);
+    expect(chatInput.text, 'chat message');
+    expect(input.text, 'answer');
+    expect(EduDictationArbiter.isBusy(input), isFalse);
+    expect(EduDictationArbiter.activeOwner, isNull);
+    expect(bridge.calls.where((call) => call == 'cancel'), hasLength(2));
+  });
+
+  testWidgets('cancel while a restart waits for cleanup never reopens the mic', (tester) async {
+    final bridge = _SlowCancelBridge();
+    final input = TextEditingController();
+    addTearDown(input.dispose);
+    await tester.pumpWidget(
+      testApp(
+        Scaffold(body: EduDictationMicButton(controller: input, controllerFactory: (c, _) => makeVoice(c, bridge))),
+      ),
+    );
+    await pumpFrames(tester);
+    for (var i = 0; i < 2; i++) {
+      await tester.tap(find.byKey(EduDictationMicButton.micButtonKey));
+      expect(EduDictationArbiter.isBusy(input), isTrue);
+      await pumpFrames(tester);
+      expect(EduDictationArbiter.isBusy(input), isTrue);
+      await tester.tap(find.byKey(EduDictationMicButton.cancelButtonKey));
+      expect(EduDictationArbiter.isBusy(input), isFalse);
+      await pumpFrames(tester);
+    }
+    bridge.cleanup.complete();
+    await pumpFrames(tester);
+    expect(bridge.calls, ['permission', 'recognizer', 'cancel']);
+    expect(find.byKey(EduDictationMicButton.micButtonKey), findsOneWidget);
+    expect(EduDictationArbiter.activeOwner, isNull);
+  });
+
+  testWidgets('a new scope owns its draft even when identical to the old partial', (tester) async {
+    final bridge = FakeVoiceBridge();
+    final input = TextEditingController(text: 'base');
+    addTearDown(input.dispose);
+    final synced = <String>[];
+    Widget page(String question) => testApp(
+      Scaffold(
+        body: EduDictationMicButton(
+          controller: input,
+          scopeKey: question,
+          onTextChanged: (text) => synced.add('$question:$text'),
+          controllerFactory: (c, _) => makeVoice(c, bridge),
+        ),
+      ),
+    );
+    await tester.pumpWidget(page('a'));
+    await pumpFrames(tester);
+    await tester.tap(find.byKey(EduDictationMicButton.micButtonKey));
+    await pumpFrames(tester);
+    bridge.emit(const VoicePartial('words'));
+    await tester.pump();
+    input.text = 'base words';
+    await tester.pumpWidget(page('b'));
+    bridge.emit(const VoiceFinal('late'));
+    await pumpFrames(tester);
+    expect(input.text, 'base words');
+    expect(synced, ['a:base words']);
+    expect(bridge.calls.last, 'cancel');
+    expect(EduDictationArbiter.isBusy(input), isFalse);
+  });
+
+  testWidgets('host edits are not reported as dictation and cannot reacquire the old partial', (tester) async {
+    final bridge = FakeVoiceBridge();
+    final input = TextEditingController();
+    addTearDown(input.dispose);
+    final synced = <String>[];
+    await tester.pumpWidget(
+      testApp(
+        Scaffold(
+          body: EduDictationMicButton(
+            controller: input,
+            onTextChanged: synced.add,
+            controllerFactory: (c, _) => makeVoice(c, bridge),
+          ),
+        ),
+      ),
+    );
+    await pumpFrames(tester);
+    await tester.tap(find.byKey(EduDictationMicButton.micButtonKey));
+    await pumpFrames(tester);
+    bridge.emit(const VoicePartial('words'));
+    await tester.pump();
+    input.text = 'edited';
+    input.text = 'words';
+    bridge.emit(const VoiceFinal('late'));
+    await tester.pump();
+    expect(input.text, 'words');
+    expect(synced, ['words']);
+    expect(EduDictationArbiter.isBusy(input), isFalse);
+  });
 
   testWidgets('tap-to-start appends spoken text at cursor without overwriting existing text and fires onTextChanged', (
     tester,
@@ -74,11 +210,13 @@ void main() {
     // Tap stop to commit final transcript.
     await tester.tap(find.byKey(EduDictationMicButton.stopButtonKey));
     await pumpFrames(tester);
+    expect(EduDictationArbiter.isBusy(input), isTrue);
     bridge.emit(const VoiceFinal('因为分母不能为零，所以 x 不等于 1。'));
     await pumpFrames(tester);
 
     expect(input.text, '先看定义域：因为分母不能为零，所以 x 不等于 1。');
     expect(synced.last, '先看定义域：因为分母不能为零，所以 x 不等于 1。');
+    expect(EduDictationArbiter.isBusy(input), isFalse);
     expect(find.byKey(EduDictationMicButton.micButtonKey), findsOneWidget);
     expect(EduDictationArbiter.activeOwner, isNull);
   });
