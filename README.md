@@ -21,6 +21,10 @@
 </p>
 
 <p align="center">
+  <img src="docs/assets/banner.png" width="100%">
+</p>
+
+<p align="center">
   <a href="https://github.com/PolyPilot-Lab/dsh-edu/releases"><img alt="Release" src="https://img.shields.io/github/v/release/PolyPilot-Lab/dsh-edu?include_prereleases&label=Release&color=1F5E7A&style=flat-square"></a>
   <a href="https://github.com/PolyPilot-Lab/dsh-edu/actions/workflows/ci.yml"><img alt="DSH-EDU CI" src="https://img.shields.io/github/actions/workflow/status/PolyPilot-Lab/dsh-edu/ci.yml?branch=main&label=CI&style=flat-square"></a>
   <a href="LICENSE"><img alt="License AGPL-3.0" src="https://img.shields.io/badge/License-AGPL--3.0-1F5E7A?style=flat-square"></a>
