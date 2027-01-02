@@ -38,6 +38,10 @@ bool sameEduBoardStepPrefix(EduBoardDoc a, EduBoardDoc b) {
 bool sameEduBoardStepContent(EduBoardStep left, EduBoardStep right) =>
     identical(left, right) || jsonEncode(_step(left)) == jsonEncode(_step(right));
 
+/// A streamed step may reparse an unchanged lab or replace it under the same ID.
+bool sameEduLabContent(EduLabSpec? left, EduLabSpec? right) =>
+    identical(left, right) || (left != null && right != null && jsonEncode(_lab(left)) == jsonEncode(_lab(right)));
+
 Map<String, Object?> _step(EduBoardStep step) => {
   'id': step.id,
   'kind': step.kind.name,

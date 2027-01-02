@@ -13,6 +13,7 @@ import 'package:val_latex_flutter/val_latex_flutter.dart';
 import '../../board/edu_board_beats.dart';
 import '../../board/edu_board_choreography.dart';
 import '../../board/edu_board_cue.dart';
+import '../../board/edu_board_encoding.dart';
 import '../../board/edu_board_ink.dart';
 import '../../board/edu_board_model.dart';
 import '../../board/edu_board_visual_frame.dart';
@@ -153,6 +154,7 @@ class _EduBoardCardState extends State<EduBoardCard> {
   EduBoardCardAnchors _lastAnchors = EduBoardCardAnchors(const {});
   bool _anchorMeasureScheduled = false;
   String? _uiMemoryKey;
+  int _labRevision = 0;
 
   @override
   void initState() {
@@ -169,6 +171,7 @@ class _EduBoardCardState extends State<EduBoardCard> {
         oldWidget.boardId != widget.boardId ||
         oldWidget.step.uiJson != widget.step.uiJson;
     if (uiChanged) _uiMemoryKey = null;
+    if (!sameEduLabContent(oldWidget.step.lab, widget.step.lab)) _labRevision++;
     if (uiChanged ||
         oldWidget.step.formula != widget.step.formula ||
         oldWidget.step.title != widget.step.title ||
@@ -489,7 +492,7 @@ class _EduBoardCardState extends State<EduBoardCard> {
     Widget? labWidget;
     if (step.lab case final lab?) {
       final view = EduLabView(
-        key: ValueKey((widget.hostScope, widget.sessionId, widget.boardId, step.id)),
+        key: ValueKey((widget.hostScope, widget.sessionId, widget.boardId, step.id, _labRevision)),
         spec: lab,
         drawProgress: labProgress,
         emphasis: emphasis,
