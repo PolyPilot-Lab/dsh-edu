@@ -36,17 +36,22 @@ class EduDictationArbiter {
   EduDictationArbiter._();
 
   static Object? _activeOwner;
+  static TextEditingController? _activeInput;
   static Future<void> Function()? _activeCancel;
+
+  /// Synchronous submit guard, including handoff, startup and transcription.
+  static bool isBusy(TextEditingController controller) => identical(_activeInput, controller);
 
   /// Current active dictation owner token, if any (primarily for diagnostics/tests).
   static Object? get activeOwner => _activeOwner;
 
   /// Claims exclusive dictation ownership for [owner], cancelling any previous
   /// active holder before returning.
-  static Future<void> claim(Object owner, Future<void> Function() cancel) async {
+  static Future<void> claim(Object owner, Future<void> Function() cancel, {TextEditingController? controller}) async {
     final prevOwner = _activeOwner;
     final prevCancel = _activeCancel;
     _activeOwner = owner;
+    _activeInput = controller;
     _activeCancel = cancel;
     if (prevOwner != null && !identical(prevOwner, owner) && prevCancel != null) {
       try {
@@ -61,6 +66,7 @@ class EduDictationArbiter {
   static void release(Object owner) {
     if (identical(_activeOwner, owner)) {
       _activeOwner = null;
+      _activeInput = null;
       _activeCancel = null;
     }
   }
@@ -69,6 +75,7 @@ class EduDictationArbiter {
   @visibleForTesting
   static void resetForTest() {
     _activeOwner = null;
+    _activeInput = null;
     _activeCancel = null;
   }
 }
@@ -310,27 +317,24 @@ class _StandaloneDictationMicState extends State<_StandaloneDictationMic> {
   late VoiceInputController _voice;
   int _startEpoch = 0;
   bool _starting = false;
-  bool _listeningToTextWrites = false;
-  String _lastSyncedText = '';
 
   @override
   void initState() {
     super.initState();
-    _lastSyncedText = widget.controller.text;
     _attachVoice(widget.controller);
   }
 
   void _attachVoice(TextEditingController input) {
     _voice = widget.controllerFactory(input, () => mounted);
     _voice.onMessage = _handleVoiceMessage;
+    _voice.onDraftChanged = (text) => widget.onTextChanged?.call(text);
     _voice.addListener(_onVoiceChanged);
-    input.addListener(_onInputChanged);
   }
 
-  void _detachVoice(TextEditingController input) {
-    input.removeListener(_onInputChanged);
+  void _detachVoice() {
     _voice.removeListener(_onVoiceChanged);
     _voice.onMessage = null;
+    _voice.onDraftChanged = null;
     EduDictationArbiter.release(_leaseToken);
     _voice.dispose();
   }
@@ -341,19 +345,14 @@ class _StandaloneDictationMicState extends State<_StandaloneDictationMic> {
     if (!identical(oldWidget.controller, widget.controller)) {
       _startEpoch++;
       _starting = false;
-      _listeningToTextWrites = false;
-      _detachVoice(oldWidget.controller);
-      _lastSyncedText = widget.controller.text;
+      _detachVoice();
       _attachVoice(widget.controller);
       return;
     }
     final scopeChanged = oldWidget.scopeKey != widget.scopeKey;
     final disabled = oldWidget.enabled && !widget.enabled;
-    if (scopeChanged || disabled) {
-      _lastSyncedText = widget.controller.text;
-      if (_starting || _voice.active) {
-        _cancelImmediate();
-      }
+    if ((scopeChanged || disabled) && (_starting || _voice.active)) {
+      unawaited(_cancel(inputChanged: scopeChanged));
     }
   }
 
@@ -361,29 +360,16 @@ class _StandaloneDictationMicState extends State<_StandaloneDictationMic> {
   void dispose() {
     _startEpoch++;
     _starting = false;
-    _listeningToTextWrites = false;
-    _detachVoice(widget.controller);
+    _detachVoice();
     super.dispose();
   }
 
   void _onVoiceChanged() {
     if (!mounted) return;
     if (!_voice.active && !_starting) {
-      _listeningToTextWrites = false;
       EduDictationArbiter.release(_leaseToken);
     }
     setState(() {});
-  }
-
-  void _onInputChanged() {
-    final currentText = widget.controller.text;
-    if (!_listeningToTextWrites && !_voice.active) {
-      _lastSyncedText = currentText;
-      return;
-    }
-    if (currentText == _lastSyncedText) return;
-    _lastSyncedText = currentText;
-    widget.onTextChanged?.call(currentText);
   }
 
   void _handleVoiceMessage(VoiceMessage message) {
@@ -405,51 +391,31 @@ class _StandaloneDictationMicState extends State<_StandaloneDictationMic> {
       );
   }
 
-  void _cancelImmediate() {
+  Future<void> _cancel({bool inputChanged = false}) {
     _startEpoch++;
     _starting = false;
-    _listeningToTextWrites = false;
     EduDictationArbiter.release(_leaseToken);
-    if (_voice.active) {
-      unawaited(_voice.cancel());
-    }
+    if (mounted) setState(() {});
+    return inputChanged ? _voice.cancelForInputChange() : _voice.cancel();
   }
 
   Future<void> _startDictation() async {
     if (!widget.enabled || _starting || _voice.active) return;
     final epoch = ++_startEpoch;
     _starting = true;
-    _lastSyncedText = widget.controller.text;
-    _listeningToTextWrites = true;
     Feel.tick();
     if (mounted) setState(() {});
 
-    await EduDictationArbiter.claim(_leaseToken, () async {
-      _startEpoch++;
-      _starting = false;
-      _listeningToTextWrites = false;
-      if (_voice.active) {
-        await _voice.cancel();
-      }
-      if (mounted) setState(() {});
-    });
-
-    if (!mounted || epoch != _startEpoch || !widget.enabled) {
-      _starting = false;
-      _listeningToTextWrites = false;
-      EduDictationArbiter.release(_leaseToken);
-      if (mounted) setState(() {});
-      return;
-    }
-
-    widget.onBeforeStart?.call();
     try {
+      await EduDictationArbiter.claim(_leaseToken, _cancel, controller: widget.controller);
+      if (!mounted || epoch != _startEpoch || !widget.enabled) return;
+      widget.onBeforeStart?.call();
+      _starting = false;
       await _voice.start(hold: false);
     } finally {
       if (epoch == _startEpoch) {
         _starting = false;
         if (!_voice.active) {
-          _listeningToTextWrites = false;
           EduDictationArbiter.release(_leaseToken);
         }
         if (mounted) setState(() {});
@@ -463,14 +429,9 @@ class _StandaloneDictationMicState extends State<_StandaloneDictationMic> {
     await _voice.stop();
   }
 
-  Future<void> _cancelDictation() async {
+  Future<void> _cancelDictation() {
     Feel.tick();
-    _startEpoch++;
-    _starting = false;
-    EduDictationArbiter.release(_leaseToken);
-    await _voice.cancel();
-    _listeningToTextWrites = false;
-    if (mounted) setState(() {});
+    return _cancel();
   }
 
   @override
