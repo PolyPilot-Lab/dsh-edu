@@ -83,6 +83,67 @@ void main() {
       expect(independentDone.honestStatusNote, contains('1 次闭卷检验'));
     });
 
+    test('ignores unsolicited and repeated closed-book completions', () {
+      const initial = EduLessonPaceState(activeStepIndex: 3);
+      final unsolicited = initial.completeClosedBookCheck(passedIndependently: true);
+      expect(unsolicited.completedCheckCount, 0);
+      expect(unsolicited, same(initial));
+      for (final passed in [false, true]) {
+        final pending = initial.requestOneQuestion().state;
+        final done = pending.completeClosedBookCheck(passedIndependently: passed);
+        expect(done.completedCheckCount, passed ? 1 : 0);
+        expect(done.completeClosedBookCheck(passedIndependently: true), same(done));
+      }
+    });
+
+    test('a replay cannot consume another pending request, even after restoration', () {
+      final first = const EduLessonPaceState(activeStepIndex: 3).requestOneQuestion();
+      final second = first.state.requestOneQuestion();
+      expect(second.state.completeClosedBookCheck(passedIndependently: true), same(second.state));
+      final partial = second.state.completeClosedBookCheck(
+        requestSequence: second.command.sequence,
+        passedIndependently: true,
+      );
+      final restored = EduLessonPaceState.tryFromJson(partial.toJson())!;
+      expect(restored.pendingCheckCount, 1);
+      expect(restored.pausedLectureStepIndex, 3);
+      expect(
+        restored.completeClosedBookCheck(requestSequence: second.command.sequence, passedIndependently: true),
+        same(restored),
+      );
+      final done = restored.completeClosedBookCheck(
+        requestSequence: first.command.sequence,
+        passedIndependently: false,
+      );
+      expect(done.pendingCheckCount, 0);
+      expect(done.pausedLectureStepIndex, isNull);
+      expect(done.completedCheckCount, 1);
+      expect(done.undo().pendingCheckCount, 0);
+    });
+
+    test('a legacy count without request IDs cannot restore credit or a stale pause', () {
+      final restored = EduLessonPaceState.tryFromJson({
+        'depth': 'rusty',
+        'activeStepIndex': 4,
+        'pausedLectureStepIndex': 1,
+        'pendingCheckCount': 1,
+        'completedCheckCount': 2,
+        'commandSeq': 3,
+      })!;
+      expect(restored.completeClosedBookCheck(passedIndependently: true).completedCheckCount, 2);
+      expect(restored.requestOneQuestion().command.anchorStepIndex, 4);
+    });
+
+    test('undoing a pace change cannot reopen a settled question', () {
+      final pending = const EduLessonPaceState(activeStepIndex: 3).requestOneQuestion().state;
+      final done = pending.slower().state.completeClosedBookCheck(passedIndependently: true);
+      final undone = EduLessonPaceState.tryFromJson(done.toJson())!.undo();
+      expect(undone.depth, pending.depth);
+      expect(undone.pendingCheckCount, 0);
+      expect(undone.pausedLectureStepIndex, isNull);
+      expect(undone.completeClosedBookCheck(passedIndependently: true).completedCheckCount, 1);
+    });
+
     test('supports busy command queuing, flush, undo, resetToDefault, and JSON round-trip', () {
       const initial = EduLessonPaceState(activeStepIndex: 1);
 

@@ -170,6 +170,12 @@ final class EduPaceCommand {
   );
 }
 
+List<int> _parsePendingSequences(Object? raw) => List.unmodifiable({
+  if (raw is List)
+    for (final item in raw)
+      if (item is int && item > 0) item,
+});
+
 /// Lightweight undo snapshot stored inside [EduLessonPaceState.history].
 final class EduLessonPaceMemento {
   const EduLessonPaceMemento({
@@ -177,7 +183,7 @@ final class EduLessonPaceMemento {
     required this.activeStepIndex,
     required this.wrapUpRequested,
     required this.extraExpansionLevel,
-    required this.pendingCheckCount,
+    required this.pendingCheckSequences,
     this.pausedLectureStepIndex,
     this.queuedCommandCount = 0,
   });
@@ -186,16 +192,31 @@ final class EduLessonPaceMemento {
   final int activeStepIndex;
   final bool wrapUpRequested;
   final int extraExpansionLevel;
-  final int pendingCheckCount;
+  final List<int> pendingCheckSequences;
+  int get pendingCheckCount => pendingCheckSequences.length;
   final int? pausedLectureStepIndex;
   final int queuedCommandCount;
+
+  // Undo may restore a pacing change, but never an already settled check.
+  EduLessonPaceMemento _withoutCheck(int sequence) {
+    if (!pendingCheckSequences.contains(sequence)) return this;
+    return EduLessonPaceMemento(
+      depth: depth,
+      activeStepIndex: activeStepIndex,
+      wrapUpRequested: wrapUpRequested,
+      extraExpansionLevel: extraExpansionLevel,
+      pendingCheckSequences: List.unmodifiable(pendingCheckSequences.where((s) => s != sequence)),
+      pausedLectureStepIndex: pendingCheckCount == 1 ? null : pausedLectureStepIndex,
+      queuedCommandCount: queuedCommandCount,
+    );
+  }
 
   Map<String, Object?> toJson() => {
     'depth': depth.name,
     'activeStepIndex': activeStepIndex,
     if (wrapUpRequested) 'wrapUpRequested': true,
     if (extraExpansionLevel > 0) 'extraExpansionLevel': extraExpansionLevel,
-    if (pendingCheckCount > 0) 'pendingCheckCount': pendingCheckCount,
+    if (pendingCheckCount > 0) 'pendingCheckSequences': pendingCheckSequences,
     if (pausedLectureStepIndex != null) 'pausedLectureStepIndex': pausedLectureStepIndex,
     if (queuedCommandCount > 0) 'queuedCommandCount': queuedCommandCount,
   };
@@ -205,13 +226,14 @@ final class EduLessonPaceMemento {
     final depth = EduReviewDepth.tryParse(raw['depth']);
     final step = _parseNonNegativeInt(raw['activeStepIndex']);
     if (depth == null || step == null) return null;
+    final pending = _parsePendingSequences(raw['pendingCheckSequences']);
     return EduLessonPaceMemento(
       depth: depth,
       activeStepIndex: step,
       wrapUpRequested: raw['wrapUpRequested'] == true,
       extraExpansionLevel: _parseNonNegativeInt(raw['extraExpansionLevel']) ?? 0,
-      pendingCheckCount: _parseNonNegativeInt(raw['pendingCheckCount']) ?? 0,
-      pausedLectureStepIndex: _parseNonNegativeInt(raw['pausedLectureStepIndex']),
+      pendingCheckSequences: pending,
+      pausedLectureStepIndex: pending.isEmpty ? null : _parseNonNegativeInt(raw['pausedLectureStepIndex']),
       queuedCommandCount: _parseNonNegativeInt(raw['queuedCommandCount']) ?? 0,
     );
   }
@@ -224,7 +246,7 @@ final class EduLessonPaceMemento {
           activeStepIndex == other.activeStepIndex &&
           wrapUpRequested == other.wrapUpRequested &&
           extraExpansionLevel == other.extraExpansionLevel &&
-          pendingCheckCount == other.pendingCheckCount &&
+          _listEquals(pendingCheckSequences, other.pendingCheckSequences) &&
           pausedLectureStepIndex == other.pausedLectureStepIndex &&
           queuedCommandCount == other.queuedCommandCount;
 
@@ -234,7 +256,7 @@ final class EduLessonPaceMemento {
     activeStepIndex,
     wrapUpRequested,
     extraExpansionLevel,
-    pendingCheckCount,
+    Object.hashAll(pendingCheckSequences),
     pausedLectureStepIndex,
     queuedCommandCount,
   );
@@ -261,7 +283,7 @@ final class EduLessonPaceState {
     this.activeStepIndex = 0,
     this.wrapUpRequested = false,
     this.extraExpansionLevel = 0,
-    this.pendingCheckCount = 0,
+    this.pendingCheckSequences = const [],
     this.completedCheckCount = 0,
     this.pausedLectureStepIndex,
     this.commandSeq = 0,
@@ -277,7 +299,8 @@ final class EduLessonPaceState {
   final int activeStepIndex;
   final bool wrapUpRequested;
   final int extraExpansionLevel;
-  final int pendingCheckCount;
+  final List<int> pendingCheckSequences;
+  int get pendingCheckCount => pendingCheckSequences.length;
   final int completedCheckCount;
   final int? pausedLectureStepIndex;
   final int commandSeq;
@@ -313,7 +336,7 @@ final class EduLessonPaceState {
     activeStepIndex: activeStepIndex,
     wrapUpRequested: wrapUpRequested,
     extraExpansionLevel: extraExpansionLevel,
-    pendingCheckCount: pendingCheckCount,
+    pendingCheckSequences: pendingCheckSequences,
     pausedLectureStepIndex: pausedLectureStepIndex,
     queuedCommandCount: queuedCommands.length,
   );
@@ -351,7 +374,7 @@ final class EduLessonPaceState {
       activeStepIndex: activeStepIndex,
       wrapUpRequested: wasKept,
       extraExpansionLevel: 0,
-      pendingCheckCount: pendingCheckCount,
+      pendingCheckSequences: pendingCheckSequences,
       completedCheckCount: completedCheckCount,
       pausedLectureStepIndex: pausedLectureStepIndex,
       commandSeq: nextSeq,
@@ -388,7 +411,7 @@ final class EduLessonPaceState {
       activeStepIndex: activeStepIndex,
       wrapUpRequested: false,
       extraExpansionLevel: nextExtra,
-      pendingCheckCount: pendingCheckCount,
+      pendingCheckSequences: pendingCheckSequences,
       completedCheckCount: completedCheckCount,
       pausedLectureStepIndex: pausedLectureStepIndex,
       commandSeq: nextSeq,
@@ -422,7 +445,7 @@ final class EduLessonPaceState {
       activeStepIndex: activeStepIndex,
       wrapUpRequested: wrapUpRequested,
       extraExpansionLevel: extraExpansionLevel,
-      pendingCheckCount: pendingCheckCount + 1,
+      pendingCheckSequences: List.unmodifiable([...pendingCheckSequences, nextSeq]),
       completedCheckCount: completedCheckCount,
       pausedLectureStepIndex: anchor,
       commandSeq: nextSeq,
@@ -433,23 +456,25 @@ final class EduLessonPaceState {
     return EduPaceTransition(state: nextState, command: cmd);
   }
 
-  /// Records completion of one pending closed-book check. Only an unassisted
-  /// independent pass increments [completedCheckCount].
-  EduLessonPaceState completeClosedBookCheck({required bool passedIndependently}) {
-    final nextPending = math.max(0, pendingCheckCount - 1);
+  /// Pass the original [EduPaceCommand.sequence] for asynchronous callbacks.
+  /// Only a single pending question can be settled without an explicit ID.
+  EduLessonPaceState completeClosedBookCheck({required bool passedIndependently, int? requestSequence}) {
+    final sequence = requestSequence ?? (pendingCheckCount == 1 ? pendingCheckSequences.single : null);
+    if (sequence == null || !pendingCheckSequences.contains(sequence)) return this;
+    final remaining = List<int>.unmodifiable(pendingCheckSequences.where((s) => s != sequence));
     return EduLessonPaceState(
       depth: depth,
       defaultDepth: defaultDepth,
       activeStepIndex: activeStepIndex,
       wrapUpRequested: wrapUpRequested,
       extraExpansionLevel: extraExpansionLevel,
-      pendingCheckCount: nextPending,
+      pendingCheckSequences: remaining,
       completedCheckCount: passedIndependently ? completedCheckCount + 1 : completedCheckCount,
-      pausedLectureStepIndex: nextPending == 0 ? null : pausedLectureStepIndex,
+      pausedLectureStepIndex: remaining.isEmpty ? null : pausedLectureStepIndex,
       commandSeq: commandSeq,
       lastCommand: lastCommand,
       queuedCommands: queuedCommands,
-      history: history,
+      history: List.unmodifiable(history.map((snapshot) => snapshot._withoutCheck(sequence))),
     );
   }
 
@@ -463,7 +488,7 @@ final class EduLessonPaceState {
       activeStepIndex: clamped,
       wrapUpRequested: false,
       extraExpansionLevel: extraExpansionLevel,
-      pendingCheckCount: pendingCheckCount,
+      pendingCheckSequences: pendingCheckSequences,
       completedCheckCount: completedCheckCount,
       pausedLectureStepIndex: pausedLectureStepIndex,
       commandSeq: commandSeq,
@@ -485,7 +510,7 @@ final class EduLessonPaceState {
       activeStepIndex: activeStepIndex,
       wrapUpRequested: wrapUpRequested,
       extraExpansionLevel: extraExpansionLevel,
-      pendingCheckCount: pendingCheckCount,
+      pendingCheckSequences: pendingCheckSequences,
       completedCheckCount: completedCheckCount,
       pausedLectureStepIndex: pausedLectureStepIndex,
       commandSeq: commandSeq,
@@ -508,7 +533,7 @@ final class EduLessonPaceState {
       activeStepIndex: prev.activeStepIndex,
       wrapUpRequested: prev.wrapUpRequested,
       extraExpansionLevel: prev.extraExpansionLevel,
-      pendingCheckCount: prev.pendingCheckCount,
+      pendingCheckSequences: prev.pendingCheckSequences,
       completedCheckCount: completedCheckCount,
       pausedLectureStepIndex: prev.pausedLectureStepIndex,
       commandSeq: commandSeq,
@@ -536,7 +561,6 @@ final class EduLessonPaceState {
       activeStepIndex: activeStepIndex,
       wrapUpRequested: false,
       extraExpansionLevel: 0,
-      pendingCheckCount: 0,
       completedCheckCount: completedCheckCount,
       pausedLectureStepIndex: null,
       commandSeq: nextSeq,
@@ -553,7 +577,7 @@ final class EduLessonPaceState {
     'activeStepIndex': activeStepIndex,
     if (wrapUpRequested) 'wrapUpRequested': true,
     if (extraExpansionLevel > 0) 'extraExpansionLevel': extraExpansionLevel,
-    if (pendingCheckCount > 0) 'pendingCheckCount': pendingCheckCount,
+    if (pendingCheckCount > 0) 'pendingCheckSequences': pendingCheckSequences,
     if (completedCheckCount > 0) 'completedCheckCount': completedCheckCount,
     if (pausedLectureStepIndex != null) 'pausedLectureStepIndex': pausedLectureStepIndex,
     'commandSeq': commandSeq,
@@ -575,15 +599,17 @@ final class EduLessonPaceState {
       if (raw['history'] case final List list)
         for (final item in list) ?EduLessonPaceMemento.tryFromJson(item),
     ];
+    // A legacy count alone cannot identify an outstanding request.
+    final pending = _parsePendingSequences(raw['pendingCheckSequences']);
     return EduLessonPaceState(
       depth: depth,
       defaultDepth: defaultDepth,
       activeStepIndex: _parseNonNegativeInt(raw['activeStepIndex']) ?? 0,
       wrapUpRequested: raw['wrapUpRequested'] == true,
       extraExpansionLevel: (_parseNonNegativeInt(raw['extraExpansionLevel']) ?? 0).clamp(0, 2),
-      pendingCheckCount: _parseNonNegativeInt(raw['pendingCheckCount']) ?? 0,
+      pendingCheckSequences: pending,
       completedCheckCount: _parseNonNegativeInt(raw['completedCheckCount']) ?? 0,
-      pausedLectureStepIndex: _parseNonNegativeInt(raw['pausedLectureStepIndex']),
+      pausedLectureStepIndex: pending.isEmpty ? null : _parseNonNegativeInt(raw['pausedLectureStepIndex']),
       commandSeq: _parseNonNegativeInt(raw['commandSeq']) ?? 0,
       lastCommand: EduPaceCommand.tryFromJson(raw['lastCommand']),
       queuedCommands: List.unmodifiable(queued),
@@ -600,7 +626,7 @@ final class EduLessonPaceState {
           activeStepIndex == other.activeStepIndex &&
           wrapUpRequested == other.wrapUpRequested &&
           extraExpansionLevel == other.extraExpansionLevel &&
-          pendingCheckCount == other.pendingCheckCount &&
+          _listEquals(pendingCheckSequences, other.pendingCheckSequences) &&
           completedCheckCount == other.completedCheckCount &&
           pausedLectureStepIndex == other.pausedLectureStepIndex &&
           commandSeq == other.commandSeq &&
@@ -615,7 +641,7 @@ final class EduLessonPaceState {
     activeStepIndex,
     wrapUpRequested,
     extraExpansionLevel,
-    pendingCheckCount,
+    Object.hashAll(pendingCheckSequences),
     completedCheckCount,
     pausedLectureStepIndex,
     commandSeq,
