@@ -6798,6 +6798,16 @@
   "systemImePermissionsHint": "按需配置特权通道即可，不用专门为诊断开；原有授权也不代表同意本次采集。",
   "systemImeClear": "清除证据并取消采集",
   "systemImeMemory": "证据只放内存、重启即清，新采集会覆盖旧的。仅在手动「让 AI 看诊断」或导出 ZIP 时附带；清除不影响已导出的文件。",
+  "eduBoardImageAltFallback": "白板配图",
+  "eduBoardImageMissing": "本地配图暂不可用",
+  "eduBoardImageRefocusNew": "聚焦新内容",
+  "eduBoardImageRefocus": "回到聚焦",
+  "eduBoardImageLightboxTitleFallback": "原图预览",
+  "eduBoardImageFocusHighlight": "聚焦高亮",
+  "eduBoardImageZoomOut": "缩小",
+  "eduBoardImageZoomIn": "放大",
+  "eduBoardImageResetZoom": "重置缩放",
+  "eduBoardImageFullscreen": "全屏缩放查看",
   "eduSourceRevealOne": "查看第 {number} 题答案",
   "@eduSourceRevealOne": {
     "placeholders": {

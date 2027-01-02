@@ -20622,6 +20622,66 @@ abstract class L10n {
   /// **'证据只放内存、重启即清，新采集会覆盖旧的。仅在手动「让 AI 看诊断」或导出 ZIP 时附带；清除不影响已导出的文件。'**
   String get systemImeMemory;
 
+  /// No description provided for @eduBoardImageAltFallback.
+  ///
+  /// In zh, this message translates to:
+  /// **'白板配图'**
+  String get eduBoardImageAltFallback;
+
+  /// No description provided for @eduBoardImageMissing.
+  ///
+  /// In zh, this message translates to:
+  /// **'本地配图暂不可用'**
+  String get eduBoardImageMissing;
+
+  /// No description provided for @eduBoardImageRefocusNew.
+  ///
+  /// In zh, this message translates to:
+  /// **'聚焦新内容'**
+  String get eduBoardImageRefocusNew;
+
+  /// No description provided for @eduBoardImageRefocus.
+  ///
+  /// In zh, this message translates to:
+  /// **'回到聚焦'**
+  String get eduBoardImageRefocus;
+
+  /// No description provided for @eduBoardImageLightboxTitleFallback.
+  ///
+  /// In zh, this message translates to:
+  /// **'原图预览'**
+  String get eduBoardImageLightboxTitleFallback;
+
+  /// No description provided for @eduBoardImageFocusHighlight.
+  ///
+  /// In zh, this message translates to:
+  /// **'聚焦高亮'**
+  String get eduBoardImageFocusHighlight;
+
+  /// No description provided for @eduBoardImageZoomOut.
+  ///
+  /// In zh, this message translates to:
+  /// **'缩小'**
+  String get eduBoardImageZoomOut;
+
+  /// No description provided for @eduBoardImageZoomIn.
+  ///
+  /// In zh, this message translates to:
+  /// **'放大'**
+  String get eduBoardImageZoomIn;
+
+  /// No description provided for @eduBoardImageResetZoom.
+  ///
+  /// In zh, this message translates to:
+  /// **'重置缩放'**
+  String get eduBoardImageResetZoom;
+
+  /// No description provided for @eduBoardImageFullscreen.
+  ///
+  /// In zh, this message translates to:
+  /// **'全屏缩放查看'**
+  String get eduBoardImageFullscreen;
+
   /// No description provided for @eduSourceRevealOne.
   ///
   /// In zh, this message translates to:
