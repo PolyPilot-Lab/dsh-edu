@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../companion/companion_voice_source.dart';
+import '../../l10n/l10n.dart';
 import '../../speech/edge_tts.dart';
 import '../../state/edu_edition.dart';
 import '../settings/settings_widgets.dart';
@@ -22,25 +23,18 @@ import '../theme/app_icons.dart';
   return (label, null);
 }
 
-/// Student-friendly display name & voice description without raw neural IDs.
+/// Student-friendly localized display name & description without raw neural IDs.
 (String name, String? description) friendlyEdgeVoiceCopy(
-  ({String id, String label}) voice, {
-  required bool english,
-}) {
-  final (parsedName, parsedDesc) = _splitEdgeVoiceLabel(voice.label);
-  if (!english) {
-    final desc = voice.id == 'en-US-AriaNeural' ? '英语女声' : parsedDesc;
-    return (parsedName, desc);
-  }
-  return switch (voice.id) {
-    'zh-CN-XiaoxiaoNeural' => ('Xiaoxiao', 'Chinese (Female)'),
-    'zh-CN-YunxiNeural' => ('Yunxi', 'Chinese (Male)'),
-    'zh-CN-XiaoyiNeural' => ('Xiaoyi', 'Chinese (Female)'),
-    'zh-CN-YunjianNeural' => ('Yunjian', 'Chinese (Calm Male)'),
-    'en-US-AriaNeural' => ('Aria', 'English (Female)'),
-    _ => (parsedName, parsedDesc),
-  };
-}
+  L10n l10n,
+  ({String id, String label}) voice,
+) => switch (voice.id) {
+  'zh-CN-XiaoxiaoNeural' => (l10n.eduEdgeVoiceXiaoxiaoName, l10n.eduEdgeVoiceXiaoxiaoDesc),
+  'zh-CN-YunxiNeural' => (l10n.eduEdgeVoiceYunxiName, l10n.eduEdgeVoiceYunxiDesc),
+  'zh-CN-XiaoyiNeural' => (l10n.eduEdgeVoiceXiaoyiName, l10n.eduEdgeVoiceXiaoyiDesc),
+  'zh-CN-YunjianNeural' => (l10n.eduEdgeVoiceYunjianName, l10n.eduEdgeVoiceYunjianDesc),
+  'en-US-AriaNeural' => (l10n.eduEdgeVoiceAriaName, l10n.eduEdgeVoiceAriaDesc),
+  _ => _splitEdgeVoiceLabel(voice.label),
+};
 
 class EdgeTtsVoiceSection extends ConsumerWidget {
   const EdgeTtsVoiceSection({
@@ -77,45 +71,45 @@ class EdgeTtsVoiceSection extends ConsumerWidget {
   Widget _voiceTile(
     int index,
     ({String id, String label}) voice, {
+    required L10n l10n,
     required bool rawIds,
-    required bool english,
     required bool isEdgeActive,
   }) {
-    final (friendlyName, friendlyDesc) = friendlyEdgeVoiceCopy(voice, english: english);
+    final (friendlyName, friendlyDesc) = friendlyEdgeVoiceCopy(l10n, voice);
     final rowTitle = rawIds ? voice.label : friendlyName;
     final rowSubtitle = rawIds
-        ? (index == 0 ? '默认 · 免 Key · ${voice.id}' : voice.id)
+        ? (index == 0 ? '${l10n.eduVoiceDefault} · 免 Key · ${voice.id}' : voice.id)
         : index == 0
-        ? (friendlyDesc == null
-              ? (english ? 'Default' : '默认')
-              : '${english ? 'Default' : '默认'} · $friendlyDesc')
+        ? (friendlyDesc == null ? l10n.eduVoiceDefault : '${l10n.eduVoiceDefault} · $friendlyDesc')
         : friendlyDesc;
     return SettingsTile(
       key: ValueKey('voice-edge-${voice.id}'),
       title: rowTitle,
       subtitle: rowSubtitle,
       chevron: false,
-      trailing: isEdgeActive && settings.edgeVoice == voice.id ? const Icon(AppIcons.selected, size: 20) : null,
+      trailing: enabled && isEdgeActive && settings.edgeVoice == voice.id
+          ? const Icon(AppIcons.selected, size: 20)
+          : null,
       onTap: enabled ? () => onSelected(voice.id) : null,
     );
   }
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final l10n = context.l10n;
     final edu = ref.watch(eduEditionProvider);
     final rawIds = showRawIds ?? !edu;
-    final english = Localizations.localeOf(context).languageCode == 'en';
     final isEdgeActive = settings.source == CompanionVoiceSource.edge;
-    final sectionTitle = title ?? (edu ? (english ? 'Reading voice' : '朗读音色') : 'Edge TTS 音色');
+    final sectionTitle = title ?? (edu ? l10n.eduReadingVoiceSection : 'Edge TTS 音色');
 
     return SettingsSection(
       key: const ValueKey('edge-tts-section'),
       title: sectionTitle,
       spot: spot,
-      footer: footer ?? const Text(footerText),
+      footer: footer ?? Text(l10n.eduEdgeTtsFooter),
       children: [
         for (final (i, voice) in edgeTtsVoices.indexed)
-          _voiceTile(i, voice, rawIds: rawIds, english: english, isEdgeActive: isEdgeActive),
+          _voiceTile(i, voice, l10n: l10n, rawIds: rawIds, isEdgeActive: isEdgeActive),
         ...extraChildren,
       ],
     );

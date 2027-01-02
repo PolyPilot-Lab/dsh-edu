@@ -126,6 +126,7 @@ jobs:
             test/chat/edu_chat_cleanup_test.dart \
             test/drawer/edu_ledger_drawer_test.dart \
             test/settings/edge_tts_settings_test.dart \
+            test/settings/edu_settings_student_cleanup_test.dart \
             test/settings/privacy_edu_test.dart \
             test/shell/quick_panel_test.dart \
             test/board/ \

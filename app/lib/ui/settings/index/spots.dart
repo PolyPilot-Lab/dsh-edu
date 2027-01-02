@@ -624,7 +624,7 @@ final _pages = <SettingsPageMeta>[
   SettingsPageMeta(
     SettingsPageId.privacy,
     title: (l) => l.hubPrivacy,
-    eduTitle: (l) => l.localeName.startsWith('en') ? 'Privacy' : '隐私',
+    eduTitle: (l) => l.eduPrivacyTitle,
     group: _general,
     keywords: (l) => l.searchKwPrivacy,
     links: const ['privacy'],

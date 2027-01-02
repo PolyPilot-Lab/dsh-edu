@@ -301,13 +301,11 @@ class SessionsDrawer extends ConsumerWidget {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             if (edu && !selecting) ...[
-              SafeModeBanner(
-                padding: const EdgeInsets.fromLTRB(10, 8, 10, 4),
-                onDetails: () => onOpen(DrawerDestination.engine),
+              const SafeModeBanner(
+                padding: EdgeInsets.fromLTRB(10, 8, 10, 4),
               ),
-              RootMaintenanceBanner(
-                padding: const EdgeInsets.fromLTRB(10, 0, 10, 4),
-                onDetails: () => onOpen(DrawerDestination.engine),
+              const RootMaintenanceBanner(
+                padding: EdgeInsets.fromLTRB(10, 0, 10, 4),
               ),
               AccountNoticeCard(padding: const EdgeInsets.fromLTRB(10, 0, 10, 4), onLeave: onClose),
               Expanded(
@@ -350,7 +348,7 @@ class SessionsDrawer extends ConsumerWidget {
                         excluding: selecting,
                         child: IdentityBar(
                           onHost: () => showHostSheet(context, onManage: () => onOpen(DrawerDestination.remote)),
-                          onLocalDetails: () => onOpen(DrawerDestination.engine),
+                          onLocalDetails: edu ? null : () => onOpen(DrawerDestination.engine),
                           onFeatures: () => onOpen(DrawerDestination.features),
                           onSettings: () => onOpen(DrawerDestination.settings),
                           onSettingsHold: () => onOpen(DrawerDestination.settingsSearch),
@@ -1172,15 +1170,11 @@ class IdentityBar extends ConsumerWidget {
             StatusDot(tone: view.tone, size: 7),
             const SizedBox(width: 8),
             Expanded(
-              child: GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onTap: onLocalDetails,
-                child: Text(
-                  eduStatusLabel,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: theme.textTheme.bodySmall?.copyWith(color: colors.textTertiary),
-                ),
+              child: Text(
+                eduStatusLabel,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.bodySmall?.copyWith(color: colors.textTertiary),
               ),
             ),
             const SizedBox(width: 8),

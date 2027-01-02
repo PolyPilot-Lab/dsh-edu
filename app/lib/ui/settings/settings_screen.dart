@@ -339,7 +339,7 @@ class SettingsScreen extends ConsumerWidget {
               icon: AppIcons.privacy,
               tint: SettingsHues.general,
               spot: SettingsIndex.entry(SettingsPageId.privacy),
-              title: edu ? PrivacyPage.eduTitle(context) : null,
+              title: edu ? l10n.eduPrivacyTitle : null,
               onTap: () => _push(context, const PrivacyPage()),
             ),
           ],

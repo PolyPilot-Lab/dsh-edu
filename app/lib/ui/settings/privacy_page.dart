@@ -31,21 +31,16 @@ class PrivacyPage extends ConsumerWidget {
 
   static const logNamespace = 'session-log-deepseek';
 
-  /// Unified student-facing title shared by the Settings hub tile and page bar.
-  static String eduTitle(BuildContext context) =>
-      Localizations.localeOf(context).languageCode == 'en' ? 'Privacy' : '隐私';
-
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final l10n = context.l10n;
     final engine = ref.watch(engineSettingsProvider).value;
     final edu = ref.watch(eduEditionProvider);
-    final english = Localizations.localeOf(context).languageCode == 'en';
     final credentialsUnreadable = ref.watch(credentialsUnreadableProvider).value ?? false;
     final hasLogToggle = engine != null && engine.served(logNamespace);
     final hasEduControls = credentialsUnreadable || hasLogToggle;
     return AppPage.list(
-      title: edu ? eduTitle(context) : l10n.hubPrivacy,
+      title: edu ? l10n.eduPrivacyTitle : l10n.hubPrivacy,
       children: [
         if (!edu)
           SettingsSection(
@@ -101,23 +96,15 @@ class PrivacyPage extends ConsumerWidget {
             icon: AppIcons.privacy,
             compact: true,
             padding: const EdgeInsets.fromLTRB(24, 32, 24, 24),
-            title: english ? 'Study data stays on this device' : '学习数据保存在本机',
-            message: english
-                ? 'No anonymous telemetry is collected. Only messages you send to your model or online narration service leave this device.'
-                : '不收集匿名使用统计。除你主动发送给模型或联网朗读服务的内容外，学习账本、白板存档与密钥均保存在本机。',
+            title: l10n.eduPrivacyEmptyTitle,
+            message: l10n.eduPrivacyEmptyMessage,
           )
         else if (edu)
           Padding(
             key: const ValueKey('edu-privacy-footnote'),
             padding: const EdgeInsets.fromLTRB(24, 0, 24, 24),
             child: Text(
-              hasLogToggle
-                  ? (english
-                        ? 'No anonymous usage telemetry is collected. Aside from the option above and content you send to your model or narration service, study records and boards stay on this device.'
-                        : '不收集匿名使用统计；除上方开关与你主动发送给模型或朗读服务的内容外，学习账本与白板存档均保存在本机。')
-                  : (english
-                        ? 'No anonymous usage telemetry is collected. Aside from content you send to your model or narration service, study records and boards stay on this device.'
-                        : '不收集匿名使用统计；除你主动发送给模型或朗读服务的内容外，学习账本与白板存档均保存在本机。'),
+              hasLogToggle ? l10n.eduPrivacyFootnoteWithLog : l10n.eduPrivacyFootnote,
               style: Theme.of(
                 context,
               ).textTheme.bodySmall?.copyWith(color: DshColors.of(context).textTertiary, height: 1.55),

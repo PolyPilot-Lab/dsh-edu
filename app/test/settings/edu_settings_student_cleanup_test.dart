@@ -1,15 +1,16 @@
-// Student-surface cleanup for DSH-EDU settings (PR Z10):
-// 1. SettingsScreen / SettingsOverview hide both developer EngineScreen entries
-//    in EDU mode while preserving full Pro/Dev entries when !edu.
-// 2. PrivacyPage unifies the hub/page title to 「隐私」/「Privacy」, removes
+// Student-surface cleanup for DSH-EDU settings:
+// 1. SettingsScreen, SettingsOverview, SessionsDrawer, HomeShell, and page links
+//    hide developer EngineScreen entries in EDU mode while preserving Pro/Dev when !edu.
+// 2. PrivacyPage unifies the hub/page title via ARB (eduPrivacyTitle), removes
 //    static self-praise cards, and preserves every real interactive toggle/action.
 // 3. VoiceSettingsPage & EdgeTtsVoiceSection merge duplicate TTS pickers into
-//    one human-friendly selector (no raw Neural IDs) and collapse ASR modes to
+//    one localized selector (no raw Neural IDs) and collapse ASR modes to
 //    「自动 / 系统」 in EDU mode while preserving full Pro/Dev controls when !edu.
 
 import 'package:dsh_app/companion/companion_voice_source.dart';
 import 'package:dsh_app/desktop/platform.dart' show debugDesktop;
 import 'package:dsh_app/l10n/l10n.dart';
+import 'package:dsh_app/links/page_links.dart';
 import 'package:dsh_app/runtime/runtime_state.dart';
 import 'package:dsh_app/speech/edge_tts.dart';
 import 'package:dsh_app/speech/speech_settings.dart';
@@ -31,9 +32,13 @@ import 'package:dsh_app/ui/engine/engine_screen.dart';
 import 'package:dsh_app/ui/features/feature_catalog.dart';
 import 'package:dsh_app/ui/settings/privacy_page.dart';
 import 'package:dsh_app/ui/settings/search/settings_search.dart';
+import 'package:dsh_app/ui/settings/search/settings_search_page.dart';
 import 'package:dsh_app/ui/settings/settings_screen.dart';
 import 'package:dsh_app/ui/settings/settings_widgets.dart';
 import 'package:dsh_app/ui/settings/voice_settings_page.dart';
+import 'package:dsh_app/ui/shell/sessions_drawer.dart';
+import 'package:dsh_app/ui/speech/edge_tts_section.dart';
+import 'package:dsh_app/ui/theme/app_icons.dart';
 import 'package:dsh_client/dsh_client.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -235,6 +240,50 @@ void main() {
       expect(find.byType(EngineScreen), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
+
+    testWidgets('EDU blocks EngineScreen via IdentityBar tap and dshgo://open/engine page links', (tester) async {
+      var localDetailsTaps = 0;
+      await tester.pumpWidget(
+        testApp(
+          Scaffold(
+            body: IdentityBar(
+              onHost: () {},
+              onLocalDetails: () => localDetailsTaps++,
+              onFeatures: () {},
+              onSettings: () {},
+            ),
+          ),
+          overrides: baseSettingsOverrides(edu: true),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('学伴已就绪'), findsOneWidget);
+      await tester.tap(find.text('学伴已就绪'));
+      await tester.pumpAndSettle();
+      expect(localDetailsTaps, 0);
+
+      for (final os in const ['android', 'ohos']) {
+        final eduContainer = ProviderContainer(
+          overrides: [
+            operatingSystemProvider.overrideWithValue(os),
+            androidSystemFeaturesProvider.overrideWithValue(os == 'android'),
+            eduEditionProvider.overrideWithValue(true),
+          ],
+        );
+        addTearDown(eduContainer.dispose);
+        expect(eduContainer.read(pageLinkResolverProvider)('engine', null), isNull);
+
+        final proContainer = ProviderContainer(
+          overrides: [
+            operatingSystemProvider.overrideWithValue(os),
+            androidSystemFeaturesProvider.overrideWithValue(os == 'android'),
+            eduEditionProvider.overrideWithValue(false),
+          ],
+        );
+        addTearDown(proContainer.dispose);
+        expect(proContainer.read(pageLinkResolverProvider)('engine', null), isA<EngineScreen>());
+      }
+    });
   });
 
   group('PrivacyPage cleanup', () {
@@ -302,6 +351,39 @@ void main() {
       expect(find.byKey(const ValueKey('edu-privacy-empty')), findsOneWidget);
       expect(find.byType(SettingsTile), findsNothing);
       expect(find.text('学习账本与科目书架'), findsNothing);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('EDU PrivacyPage uses ARB English strings and omits log-toggle text when only credentials are unreadable', (
+      tester,
+    ) async {
+      final en = lookupL10n(AppLocale.en);
+      AppLocale.use(AppLocale.en);
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(390, 1200);
+      addTearDown(tester.view.reset);
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            engineSettingsProvider.overrideWith(_EmptyEngineSettings.new),
+            credentialsUnreadableProvider.overrideWith((_) async => true),
+            eduEditionProvider.overrideWithValue(true),
+          ],
+          child: MaterialApp(
+            locale: AppLocale.en,
+            supportedLocales: L10n.supportedLocales,
+            localizationsDelegates: L10n.localizationsDelegates,
+            theme: testTheme(Brightness.light),
+            home: const PrivacyPage(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text(en.eduPrivacyTitle), findsWidgets);
+      expect(find.text(en.eduPrivacyFootnote), findsOneWidget);
+      expect(find.text(en.eduPrivacyFootnoteWithLog), findsNothing);
       expect(tester.takeException(), isNull);
     });
 
@@ -405,16 +487,29 @@ void main() {
       }
       expect(find.textContaining('Neural'), findsNothing);
 
-      // Inline system TTS option works inside the same card.
+      // Inline system TTS option works inside the same card with single-checkmark exclusivity.
       await tester.tap(find.byKey(const ValueKey('voice-tts-system')));
       await tester.pumpAndSettle();
       expect(container.read(speechVoiceSettingsProvider)?.source, CompanionVoiceSource.system);
+      expect(find.byIcon(AppIcons.selected), findsOneWidget);
+      expect(
+        find.descendant(of: find.byKey(const ValueKey('voice-tts-system')), matching: find.byIcon(AppIcons.selected)),
+        findsOneWidget,
+      );
 
-      // Tapping a curated voice switches back to Edge TTS with that voice.
+      // Tapping a curated voice switches back to Edge TTS with that voice and exclusive checkmark.
       await tester.tap(find.byKey(ValueKey('voice-edge-${edgeTtsVoices[1].id}')));
       await tester.pumpAndSettle();
       expect(container.read(speechVoiceSettingsProvider)?.source, CompanionVoiceSource.edge);
       expect(container.read(speechVoiceSettingsProvider)?.edgeVoice, edgeTtsVoices[1].id);
+      expect(find.byIcon(AppIcons.selected), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byKey(ValueKey('voice-edge-${edgeTtsVoices[1].id}')),
+          matching: find.byIcon(AppIcons.selected),
+        ),
+        findsOneWidget,
+      );
 
       // ASR simplified to 自动 / 系统; developer modes & Cloud ASR form hidden.
       expect(find.byKey(const ValueKey('voice-mode-auto')), findsOneWidget);
@@ -444,17 +539,90 @@ void main() {
       expect(find.byKey(const ValueKey('voice-cloud-form')), findsNothing);
       expect(find.byKey(const ValueKey('voice-mode-cloud')), findsNothing);
       expect(find.byKey(const ValueKey('voice-mode-auto')), findsOneWidget);
+      expect(
+        find.descendant(of: find.byKey(const ValueKey('voice-mode-auto')), matching: find.byIcon(AppIcons.radioOn)),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: find.byKey(const ValueKey('voice-mode-system')), matching: find.byIcon(AppIcons.radioOff)),
+        findsOneWidget,
+      );
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('EDU English locale displays friendly English voice copy without raw neural IDs', (tester) async {
-      await pumpVoice(tester, edu: true, locale: const Locale('en'));
+    testWidgets('EDU English locale uses ARB copy across picker, speechVoiceLabel, default footer, and custom Edge voice', (
+      tester,
+    ) async {
+      final en = lookupL10n(AppLocale.en);
+      expect(
+        speechVoiceLabel(en, const CompanionVoiceSettings(source: CompanionVoiceSource.edge), edu: true),
+        en.eduEdgeVoiceXiaoxiaoName,
+      );
+      expect(
+        speechVoiceLabel(
+          en,
+          const CompanionVoiceSettings(source: CompanionVoiceSource.edge, edgeVoice: 'zh-CN-XiaochenNeural'),
+          edu: true,
+        ),
+        en.eduVoiceConfiguredOnline,
+      );
 
-      expect(find.text('Xiaoxiao'), findsOneWidget);
-      expect(find.text('Default · Chinese (Female)'), findsOneWidget);
-      expect(find.text('English (Female)'), findsOneWidget);
+      await pumpVoice(
+        tester,
+        edu: true,
+        locale: const Locale('en'),
+        initialVoice: const CompanionVoiceSettings(
+          source: CompanionVoiceSource.edge,
+          edgeVoice: 'zh-CN-XiaochenNeural',
+        ),
+      );
+
+      expect(find.text(en.eduEdgeVoiceXiaoxiaoName), findsOneWidget);
+      expect(find.text('${en.eduVoiceDefault} · ${en.eduEdgeVoiceXiaoxiaoDesc}'), findsOneWidget);
+      expect(find.text(en.eduEdgeVoiceAriaDesc), findsOneWidget);
+      expect(find.text(en.eduEdgeTtsFooter), findsOneWidget);
+      expect(find.byKey(const ValueKey('voice-tts-edge-custom')), findsOneWidget);
+      expect(find.byIcon(AppIcons.selected), findsOneWidget);
       expect(find.textContaining('Neural'), findsNothing);
+
+      // Default footer inside EdgeTtsVoiceSection (e.g. CompanionVoicePage) also localizes via ARB.
+      await tester.pumpWidget(
+        ProviderScope(
+          key: UniqueKey(),
+          overrides: [eduEditionProvider.overrideWithValue(true)],
+          child: MaterialApp(
+            locale: AppLocale.en,
+            supportedLocales: L10n.supportedLocales,
+            localizationsDelegates: L10n.localizationsDelegates,
+            theme: testTheme(Brightness.light),
+            home: Scaffold(
+              body: EdgeTtsVoiceSection(
+                settings: const CompanionVoiceSettings(source: CompanionVoiceSource.edge),
+                onSelected: (_) {},
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text(en.eduEdgeTtsFooter), findsOneWidget);
+      expect(find.text(EdgeTtsVoiceSection.footerText), findsNothing);
       expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('VoiceSettingsTile normalizes legacy cloud mode in EDU and keeps it in non-EDU', (tester) async {
+      final zh = lookupL10n(AppLocale.zhCN);
+      for (final edu in [true, false]) {
+        SharedPreferences.setMockInitialValues({VoiceSettingsController.preferenceKey: 'cloud'});
+        await tester.pumpWidget(
+          testApp(
+            const Scaffold(body: VoiceSettingsTile()),
+            overrides: baseSettingsOverrides(edu: edu),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text(edu ? zh.voiceModeAuto : zh.voiceModeCloud), findsOneWidget);
+      }
     });
 
     testWidgets('non-EDU preserves full Pro/Dev TTS picker, raw neural IDs, and all 5 ASR modes + cloud form', (
@@ -653,6 +821,36 @@ void main() {
       final privacyHits = index.search('隐私');
       final privacyEntry = privacyHits.where((h) => h.spot == SettingsIndex.entry(SettingsPageId.privacy)).single;
       expect(privacyEntry.spot!.titleOn(harmony: false, edu: false)(zh), zh.hubPrivacy);
+    });
+
+    testWidgets('EDU SettingsSearchPage hides both EngineScreen and standalone voiceReading page on !ohos', (
+      tester,
+    ) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(390, 844);
+      addTearDown(tester.view.reset);
+
+      await tester.pumpWidget(
+        testApp(
+          const SettingsSearchPage(),
+          overrides: [
+            ...baseSettingsOverrides(edu: true),
+            androidSystemFeaturesProvider.overrideWithValue(true),
+            engineSettingsProvider.overrideWith(_EmptyEngineSettings.new),
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.enterText(find.byType(TextField), '朗读');
+      await tester.pumpAndSettle();
+      expect(find.byWidgetPredicate((w) => w is Text && w.data == zh.speechVoiceTitle), findsNothing);
+
+      await tester.enterText(find.byType(TextField), '本机引擎');
+      await tester.pumpAndSettle();
+      expect(find.byWidgetPredicate((w) => w is Text && w.data == zh.hubSettingsEngine), findsNothing);
+      expect(find.text(zh.searchNoResults), findsOneWidget);
+      expect(tester.takeException(), isNull);
     });
   });
 }

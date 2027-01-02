@@ -18,7 +18,6 @@ import '../../state/streaming_asr_state.dart' show SystemAsrReadiness, ohosStrea
 import '../../state/voice_model_state.dart';
 import '../../state/voice_settings.dart';
 import '../../state/voice_state.dart';
-export '../../state/voice_settings.dart' show eduVoiceModes, voiceModeInEdu;
 import '../common/app_dialog.dart';
 import '../companion/companion_voice_page.dart';
 import '../providers/provider_widgets.dart';
@@ -44,7 +43,7 @@ String speechVoiceLabel(L10n l10n, CompanionVoiceSettings? voice, {bool edu = fa
   CompanionVoiceSettings(source: CompanionVoiceSource.edge) => () {
     final matched = edgeTtsVoices.where((v) => v.id == voice.edgeVoice).firstOrNull;
     if (edu) {
-      return matched != null ? matched.label.split('（').first.split(' (').first : l10n.speechVoiceTitle;
+      return matched != null ? friendlyEdgeVoiceCopy(l10n, matched).$1 : l10n.eduVoiceConfiguredOnline;
     }
     return 'Edge TTS · ${matched?.label.split('（').first ?? voice.edgeVoice}';
   }(),
@@ -149,7 +148,6 @@ class _VoiceSettingsPageState extends ConsumerState<VoiceSettingsPage> {
   Widget build(BuildContext context) {
     final l10n = context.l10n;
     final edu = ref.watch(eduEditionProvider);
-    final english = Localizations.localeOf(context).languageCode == 'en';
     final harmonyLocal = ref.watch(harmonyLocalVoiceProvider);
     final remote = !wordsForIos && ref.watch(activeHostProvider).kind == HostKind.relay;
     final host = remote ? ref.watch(activeConnectionProvider).asData?.value : null;
@@ -182,6 +180,10 @@ class _VoiceSettingsPageState extends ConsumerState<VoiceSettingsPage> {
     }
 
     final mergedEduTts = edu && !ohos;
+    final activeCustomEdgeVoice =
+        speechVoice != null &&
+        speechVoice.source == CompanionVoiceSource.edge &&
+        !edgeTtsVoices.any((v) => v.id == speechVoice.edgeVoice);
     final activeOtherVoice =
         speechVoice != null &&
         speechVoice.source != CompanionVoiceSource.edge &&
@@ -194,7 +196,6 @@ class _VoiceSettingsPageState extends ConsumerState<VoiceSettingsPage> {
           EdgeTtsVoiceSection(
             title: l10n.speechReadSection,
             spot: SettingsIndex.entry(SettingsPageId.voiceReading),
-            showRawIds: false,
             enabled: speechVoice != null,
             settings: speechVoice ?? edgeDefaults,
             footer: Column(
@@ -203,19 +204,23 @@ class _VoiceSettingsPageState extends ConsumerState<VoiceSettingsPage> {
               children: [
                 Text(l10n.eduSpeechReadFooter),
                 const SizedBox(height: 4),
-                Text(
-                  english
-                      ? 'No API key required; uses online narration and falls back to device voice offline.'
-                      : EdgeTtsVoiceSection.footerText,
-                ),
+                Text(l10n.eduEdgeTtsFooter),
               ],
             ),
             onSelected: (id) => selectVoice(CompanionVoiceSource.edge, edgeVoice: id),
             extraChildren: [
+              if (activeCustomEdgeVoice)
+                SettingsTile(
+                  key: const ValueKey('voice-tts-edge-custom'),
+                  title: l10n.eduVoiceConfiguredOnline,
+                  subtitle: l10n.eduVoiceCustomSubtitle,
+                  chevron: false,
+                  trailing: const Icon(AppIcons.selected, size: 20),
+                ),
               SettingsTile(
                 key: const ValueKey('voice-tts-system'),
                 title: l10n.companionVoiceSystem,
-                subtitle: english ? 'Offline voice built into this device' : '使用本机自带朗读声音，离线可用',
+                subtitle: l10n.eduVoiceSystemSubtitle,
                 chevron: false,
                 trailing: speechVoice?.source == CompanionVoiceSource.system
                     ? const Icon(AppIcons.selected, size: 20)
@@ -226,7 +231,7 @@ class _VoiceSettingsPageState extends ConsumerState<VoiceSettingsPage> {
                 SettingsTile(
                   key: const ValueKey('voice-tts-custom-active'),
                   title: speechVoiceLabel(l10n, speechVoice, edu: true),
-                  subtitle: english ? 'Previously configured reading voice' : '当前已配置的朗读声音',
+                  subtitle: l10n.eduVoiceCustomSubtitle,
                   trailing: const Icon(AppIcons.selected, size: 20),
                   onTap: () => Navigator.of(
                     context,
@@ -279,9 +284,7 @@ class _VoiceSettingsPageState extends ConsumerState<VoiceSettingsPage> {
                       subtitle: switch (mode) {
                         VoiceMode.auto =>
                           studentSimpleAsr
-                              ? (english
-                                    ? 'Best available speech recognition; falls back to system offline'
-                                    : '优先使用高准确度语音识别，离线时自动回退到系统识别')
+                              ? l10n.eduVoiceModeAutoHint
                               : harmonyLocal
                               ? l10n.harmonyVoiceAutoHint
                               : l10n.voiceModeAutoHint,

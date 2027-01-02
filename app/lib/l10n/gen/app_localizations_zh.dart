@@ -15373,6 +15373,21 @@ class L10nZh extends L10n {
   String get hubPrivacy => '隐私与分享';
 
   @override
+  String get eduPrivacyTitle => '隐私';
+
+  @override
+  String get eduPrivacyEmptyTitle => '学习数据保存在本机';
+
+  @override
+  String get eduPrivacyEmptyMessage => '不收集匿名使用统计。除你主动发送给模型、联网语音识别或微软 Edge 朗读服务的内容外，学习账本、白板存档与密钥均保存在本机。';
+
+  @override
+  String get eduPrivacyFootnoteWithLog => '不收集匿名使用统计；除上方开关与你主动发送给模型、联网语音识别或微软 Edge 朗读服务的内容外，学习账本与白板存档均保存在本机。';
+
+  @override
+  String get eduPrivacyFootnote => '不收集匿名使用统计；除你主动发送给模型、联网语音识别或微软 Edge 朗读服务的内容外，学习账本与白板存档均保存在本机。';
+
+  @override
   String get hubPrivacySharing => '分享';
 
   @override
@@ -27713,6 +27728,54 @@ class L10nZh extends L10n {
   String get eduEdgeTtsOffline => '连不上微软 Edge 朗读接口，请检查网络；正式朗读时会自动回退到手机系统朗读';
 
   @override
+  String get eduReadingVoiceSection => '朗读音色';
+
+  @override
+  String get eduEdgeTtsFooter => '免填 API Key、无需注册；依赖微软 Edge 朗读接口，需联网。断网或限流时自动回退到手机系统朗读。';
+
+  @override
+  String get eduVoiceDefault => '默认';
+
+  @override
+  String get eduVoiceSystemSubtitle => '使用本机自带朗读声音，离线可用';
+
+  @override
+  String get eduVoiceCustomSubtitle => '当前已配置的朗读声音';
+
+  @override
+  String get eduVoiceConfiguredOnline => '已配置的在线音色';
+
+  @override
+  String get eduEdgeVoiceXiaoxiaoName => '晓晓';
+
+  @override
+  String get eduEdgeVoiceXiaoxiaoDesc => '中文女声';
+
+  @override
+  String get eduEdgeVoiceYunxiName => '云希';
+
+  @override
+  String get eduEdgeVoiceYunxiDesc => '中文男声';
+
+  @override
+  String get eduEdgeVoiceXiaoyiName => '晓伊';
+
+  @override
+  String get eduEdgeVoiceXiaoyiDesc => '中文女声';
+
+  @override
+  String get eduEdgeVoiceYunjianName => '云健';
+
+  @override
+  String get eduEdgeVoiceYunjianDesc => '中文沉稳男声';
+
+  @override
+  String get eduEdgeVoiceAriaName => 'Aria';
+
+  @override
+  String get eduEdgeVoiceAriaDesc => '英语女声';
+
+  @override
   String get speechVoiceTitle => '朗读的声音';
 
   @override
@@ -35972,6 +36035,9 @@ class L10nZh extends L10n {
 
   @override
   String get voiceModeAutoHint => '有 DeepSeek 账号或 API Key 时用 DeepSeek，否则用语音模型或系统识别';
+
+  @override
+  String get eduVoiceModeAutoHint => '优先使用高准确度语音识别，离线时自动回退到系统识别';
 
   @override
   String get voiceModeSystemHint => '使用手机设置中的识别服务';
