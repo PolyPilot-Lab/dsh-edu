@@ -88,6 +88,36 @@ class StylusPluginTest {
         assertEquals(1, events.size)
     }
 
+    @Test fun tailReleaseCannotToggleABoardThatSubscribedMidPress() {
+        val plugin = StylusPlugin()
+        val tail = KeyEvent.KEYCODE_STYLUS_BUTTON_TAIL
+        assertFalse(plugin.dispatch(tail, KeyEvent.ACTION_DOWN, 100))
+        val events = listen(plugin)
+        assertFalse(plugin.dispatch(tail, KeyEvent.ACTION_UP, 150))
+        assertTrue(events.isEmpty())
+
+        assertTrue(plugin.dispatch(tail, KeyEvent.ACTION_DOWN, 200))
+        plugin.resetPress()
+        assertFalse(plugin.dispatch(tail, KeyEvent.ACTION_UP, 250))
+        assertTrue(events.isEmpty())
+    }
+
+    @Test fun tailPressRemainsConsumedButCannotTransferToAnotherListener() {
+        val plugin = StylusPlugin()
+        val tail = KeyEvent.KEYCODE_STYLUS_BUTTON_TAIL
+        val first = listen(plugin)
+        assertTrue(plugin.dispatch(tail, KeyEvent.ACTION_DOWN, 100))
+        plugin.onCancel(null)
+        val second = listen(plugin)
+        assertTrue(plugin.dispatch(tail, KeyEvent.ACTION_UP, 150))
+        assertTrue(first.isEmpty())
+        assertTrue(second.isEmpty())
+
+        assertTrue(plugin.dispatch(tail, KeyEvent.ACTION_DOWN, 200))
+        assertTrue(plugin.dispatch(tail, KeyEvent.ACTION_UP, 250))
+        assertEquals(1, second.size)
+    }
+
     @Test fun tailButtonConsumesBalancedDownUpPairsAcrossCancelAndUnsubscribe() {
         val plugin = StylusPlugin()
         val events = listen(plugin)

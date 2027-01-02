@@ -9,7 +9,8 @@ internal class StylusPlugin : FlutterPlugin, EventChannel.StreamHandler {
     private var channel: EventChannel? = null
     private var sink: EventChannel.EventSink? = null
     private var lastBarrelUp: Pair<Int, Long>? = null
-    private var tailDownConsumed = false
+    private enum class TailPress { IDLE, ACTIVE, DETACHED }
+    private var tailPress = TailPress.IDLE
 
     override fun onAttachedToEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         channel = EventChannel(binding.binaryMessenger, "dsh/stylus/events").also {
@@ -21,22 +22,27 @@ internal class StylusPlugin : FlutterPlugin, EventChannel.StreamHandler {
         channel?.setStreamHandler(null)
         channel = null
         onCancel(null)
-        tailDownConsumed = false
+        tailPress = TailPress.IDLE
     }
 
     override fun onListen(arguments: Any?, events: EventChannel.EventSink) {
-        lastBarrelUp = null
-        sink = events
+        changeListener(events)
     }
 
     override fun onCancel(arguments: Any?) {
+        changeListener(null)
+    }
+
+    private fun changeListener(events: EventChannel.EventSink?) {
         lastBarrelUp = null
-        sink = null
+        // A consumed DOWN still owns its UP, but the next board must not receive the shortcut.
+        if (tailPress == TailPress.ACTIVE) tailPress = TailPress.DETACHED
+        sink = events
     }
 
     fun resetPress() {
         lastBarrelUp = null
-        tailDownConsumed = false
+        tailPress = TailPress.IDLE
     }
 
     fun dispatch(code: Int, action: Int, time: Long, canceled: Boolean = false): Boolean {
@@ -44,17 +50,14 @@ internal class StylusPlugin : FlutterPlugin, EventChannel.StreamHandler {
             KeyEvent.KEYCODE_STYLUS_BUTTON_TAIL -> {
                 if (action == KeyEvent.ACTION_DOWN) {
                     if (canceled || sink == null) return false
-                    tailDownConsumed = true
+                    tailPress = TailPress.ACTIVE
                     return true
                 }
                 if (action == KeyEvent.ACTION_UP) {
-                    val hadDown = tailDownConsumed
-                    tailDownConsumed = false
-                    val listener = sink
-                    if (!canceled && listener != null) {
-                        listener.success(payload(code))
-                    }
-                    return hadDown
+                    val press = tailPress
+                    tailPress = TailPress.IDLE
+                    if (!canceled && press == TailPress.ACTIVE) sink?.success(payload(code))
+                    return press != TailPress.IDLE
                 }
                 false
             }
