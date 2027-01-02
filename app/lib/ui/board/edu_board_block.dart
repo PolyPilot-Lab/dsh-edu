@@ -27,6 +27,7 @@ import '../../state/edu_onboarding_state.dart' show eduOnboardingProvider;
 import '../../state/sessions_state.dart' show currentSessionProvider;
 import '../chat/dsh_ui/dsh_ui_scope.dart';
 import '../chat/render/code_block.dart';
+import '../chat/render/math_syntax.dart' show normalizeMath;
 import '../common/pressable.dart';
 import '../onboarding/edu_onboarding_launch.dart' show eduShouldTrackOnboardingMilestones;
 import '../shell/adaptive/adaptive_layout.dart' show WindowClass;
@@ -518,7 +519,7 @@ class _EduBoardBlockState extends ConsumerState<EduBoardBlock> with SingleTicker
     };
     final firstStep = doc.steps.first;
     final previewLine = _previewSnippet(firstStep);
-    final formulaLine = firstStep.kind.isAssistedReveal ? null : _cleanFormula(firstStep.formula);
+    final formulaLine = firstStep.kind.isAssistedReveal ? null : cleanEduBoardFormulaPreview(firstStep.formula);
 
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -750,22 +751,134 @@ class _EduBoardBlockState extends ConsumerState<EduBoardBlock> with SingleTicker
 String _previewSnippet(EduBoardStep step) {
   if (step.kind.isAssistedReveal) return '展开白板后查看提示或结论';
   final raw = step.title + (step.body.isNotEmpty ? '：${step.body}' : '');
-  return raw
-      .replaceAll(r'$$', '')
-      .replaceAll(r'$', '')
-      .replaceAll(RegExp(r'\s+'), ' ')
-      .trim();
+  // Only delimited math is LaTeX. Keep code spans, prices and file paths intact.
+  final spans = RegExp(r'`[^`]*`|\\\((.+?)\\\)|\\\[(.+?)\\\]', dotAll: true);
+  return normalizeMath(raw).replaceAllMapped(spans, (m) {
+    final math = m[1] ?? m[2];
+    return math == null ? m[0]! : cleanEduBoardFormulaPreview(math) ?? '';
+  }).replaceAll(RegExp(r'\s+'), ' ').trim();
 }
 
-String? _cleanFormula(String? formula) {
+/// Converts raw LaTeX formula markup into a compact, readable plain-text line
+/// for inline chat whiteboard preview cards (never leaking `\ `, `\frac`, etc.).
+String? cleanEduBoardFormulaPreview(String? formula) {
   if (formula == null) return null;
-  final cleaned = formula
-      .replaceAll(r'\quad', '  ')
-      .replaceAll(r'\,', ' ')
-      .replaceAll(r'\left.', '')
-      .replaceAll(r'\right', '')
-      .replaceAll(RegExp(r'\s+'), ' ')
-      .trim();
+  var out = formula.trim();
+  if (out.isEmpty) return null;
+
+  const symbolMap = <String, String>{
+    r'\left.': '',
+    r'\right.': '',
+    r'\left': '',
+    r'\right': '',
+    r'\qquad': ' ',
+    r'\quad': ' ',
+    r'\,': ' ',
+    r'\;': ' ',
+    r'\:': ' ',
+    r'\!': '',
+    r'\ ': ' ',
+    r'\{': '{',
+    r'\}': '}',
+    r'\leftarrow': '←',
+    r'\mp': '∓',
+    r'\Rightarrow': '⇒',
+    r'\rightarrow': '→',
+    r'\leftrightarrow': '↔',
+    r'\approx': '≈',
+    r'\infty': '∞',
+    r'\times': '×',
+    r'\cdot': '·',
+    r'\Delta': 'Δ',
+    r'\Sigma': 'Σ',
+    r'\Omega': 'Ω',
+    r'\omega': 'ω',
+    r'\alpha': 'α',
+    r'\beta': 'β',
+    r'\gamma': 'γ',
+    r'\theta': 'θ',
+    r'\lambda': 'λ',
+    r'\tau': 'τ',
+    r'\leq': '≤',
+    r'\geq': '≥',
+    r'\neq': '≠',
+    r'\pm': '±',
+    r'\pi': 'π',
+    r'\le': '≤',
+    r'\ge': '≥',
+    r'\ne': '≠',
+    r'\to': '→',
+    r'\in': '∈',
+    r'\int': '∫',
+    r'\sum': '∑',
+    r'\sin': 'sin',
+    r'\cos': 'cos',
+    r'\tan': 'tan',
+    r'\ln': 'ln',
+    r'\log': 'log',
+    r'\exp': 'exp',
+    r'\lim': 'lim',
+    r'\max': 'max',
+    r'\min': 'min',
+    r'\dots': '…',
+    r'\cdots': '…',
+    r'\ldots': '…',
+  };
+  // Read whole control words before removing spacing or delimiters. Otherwise
+  // \right consumes the prefix of \rightarrow, or \in\!t turns into \int.
+  out = out.replaceAllMapped(RegExp(r'\\(?:(?:left|right)\.|[a-zA-Z]+|.)'), (m) => symbolMap[m[0]] ?? m[0]!);
+
+  // Unwrap simple text/font wrappers such as \text{terms} or \mathrm{d}x.
+  final wrapperRe = RegExp(r'\\(?:text|mathrm|operatorname|mathbf|mathit|mathsf)\{([^{}]*)\}');
+  for (var i = 0; i < 4 && wrapperRe.hasMatch(out); i++) {
+    out = out.replaceAllMapped(wrapperRe, (m) => m[1]!);
+  }
+
+  // Convert nested-free \frac{a}{b} expressions into readable a/b form after
+  // replacing symbols so single-glyph denominators like \pi become 2/π.
+  final fracRe = RegExp(r'\\(?:d|t)?frac\{([^{}]+)\}\{([^{}]+)\}');
+  String wrapIfCompound(String part, {required bool isDenominator}) {
+    final trimmed = part.trim();
+    if (trimmed.length <= 1) return trimmed;
+    if (trimmed.startsWith('(') && trimmed.endsWith(')')) {
+      var depth = 0;
+      for (var i = 0; i < trimmed.length; i++) {
+        if (trimmed[i] == '(') depth++;
+        if (trimmed[i] == ')') depth--;
+        if (depth == 0) {
+          if (i == trimmed.length - 1) return trimmed;
+          break;
+        }
+      }
+    }
+    final hasBinOp = RegExp(r'[+\-±∓−/\s]').hasMatch(trimmed);
+    final multiAtomDenom = isDenominator && !RegExp(r'^[0-9]+$').hasMatch(trimmed);
+    return (hasBinOp || multiAtomDenom) ? '($trimmed)' : trimmed;
+  }
+
+  for (var i = 0; i < 4 && fracRe.hasMatch(out); i++) {
+    out = out.replaceAllMapped(fracRe, (m) {
+      final numerator = wrapIfCompound(m[1]!, isDenominator: false);
+      final denominator = wrapIfCompound(m[2]!, isDenominator: true);
+      var left = m.start - 1;
+      var right = m.end;
+      while (left >= 0 && out[left].trim().isEmpty) {
+        left--;
+      }
+      while (right < out.length && out[right].trim().isEmpty) {
+        right++;
+      }
+      final before = left < 0 ? '' : out[left];
+      final after = right == out.length ? '' : out[right];
+      // Keep adjacent factors and powers attached to the entire fraction.
+      final group = RegExp(r'[a-zA-Z0-9)}^_/]').hasMatch(before) ||
+          RegExp(r'[0-9(^_]').hasMatch(after) ||
+          fracRe.matchAsPrefix(out, right) != null;
+      return group ? '($numerator/$denominator)' : '$numerator/$denominator';
+    });
+  }
+
+  final cleaned = out.replaceAll(RegExp(r'\s+'), ' ').trim();
   return cleaned.isEmpty ? null : cleaned;
 }
 
