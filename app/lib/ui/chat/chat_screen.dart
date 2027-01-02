@@ -3206,19 +3206,21 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
 
   void _onSuggestion(ChatSuggestion suggestion) {
     if (ref.read(eduEditionProvider)) {
-      switch (suggestion.label) {
-        case eduBoardTutorialLabel:
+      switch (suggestion.eduAction) {
+        case EduSuggestionAction.boardTutorial:
           _openEduBoard(ref.read(currentSessionProvider));
           return;
-        case '请给我一步提示':
+        case EduSuggestionAction.stepHint:
           _toggleStepHintMode();
           return;
-        case '查讲义原页':
+        case EduSuggestionAction.sourceSearch:
           unawaited(_openSourceSearch());
           return;
-        case '按科目查看待练习题':
-          unawaited(_openDueRetestPrompt());
+        case EduSuggestionAction.examReview:
+          unawaited(_startQuickSprint());
           return;
+        case null:
+          break;
       }
     }
     _input.value = TextEditingValue(
