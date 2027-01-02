@@ -1,6 +1,6 @@
 // Fullscreen DSH-EDU Infinite Whiteboard Page:
-// - 2D multi-column infinite canvas (pan, focal pinch-zoom, 3 board surfaces, minimap, fit-all)
-// - Tablet Handwriting Focus Mode (92% pure writing surface + left-edge floating side pen case + auto palm rejection)
+// - 2D multi-column infinite canvas (pan, focal pinch-zoom, 3 board surfaces, fit-all)
+// - Always-on floating side pen case (left edge by default, flippable for left-handed writing) + contextual ink bar
 // - Variable-width calligraphy nibs, 3 shapes (自由/直线/箭头), multiply highlighter, fading laser pointer, hover preview
 // - AI Teacher Dynamic Annotations layer (animated red circles, wavy underlines, curved callout arrows, laser sweeps)
 // - Embedded Full-Duplex Voice Lecture Dock (reusing VoiceCallController + AEC + two-stage barge-in + live cue sync)
@@ -57,6 +57,7 @@ import '../edu/edu_studio_tokens.dart';
 import 'edu_board_canvas.dart';
 import 'edu_board_card.dart';
 import 'edu_board_controllers.dart';
+import 'edu_board_desktop_voice.dart' show formatEduPlaybackSpeed, nextEduPlaybackSpeed;
 import 'edu_board_followup_box.dart';
 import 'edu_board_ink_snapshot.dart';
 import 'edu_board_motion.dart';
@@ -486,16 +487,31 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     }
   }
 
+  bool _isRevealInStrip(double width, double textScale) {
+    if (_revealedCount >= _doc.steps.length) return false;
+    final hasChatRail = widget.embedded && widget.onToggleChatRail != null;
+    final compactTop = width < (hasChatRail ? 760 * textScale : 600);
+    final callInTitle = _voiceCallActive && width < 1024 * textScale;
+    final tightTitle = compactTop && width < (hasChatRail ? 400 : 360) * textScale;
+    return tightTitle || callInTitle;
+  }
+
   /// The floating top chrome covers the top edge of the canvas, so the focused
   /// column header must start below it, including the status-bar pad.
   double get _focusTopInset {
     final topPad = MediaQuery.paddingOf(context).top;
+    final width = _viewport.width > 0 ? _viewport.width : MediaQuery.sizeOf(context).width;
+    final textScale = math.max(1.0, MediaQuery.textScalerOf(context).scale(1));
     final activeStep = _doc.steps[_activeIndex.clamp(0, _doc.steps.length - 1)];
-    final hasSub = widget.isStreaming || _cueOverlay.isNotEmpty || _hasClosedBookFor(activeStep);
+    final hasSub =
+        widget.isStreaming ||
+        _cueOverlay.isNotEmpty ||
+        _hasClosedBookFor(activeStep) ||
+        _isRevealInStrip(width, textScale);
     return topPad + (hasSub ? 84 : 78);
   }
 
-  double get _focusBottomInset => 64.0;
+  double get _focusBottomInset => MediaQuery.paddingOf(context).bottom + 64.0;
 
   EduBoardLayout get _layout => EduBoardLayout.compute(
     _doc,
@@ -1690,7 +1706,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     _fitOverview();
   }
 
-  void _fitOverview() {
+  void _fitOverview({bool instant = false}) {
     final cards = _layout.bounds;
     var bounds = cards;
     if (_showInk) {
@@ -1698,16 +1714,23 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
         bounds = bounds.expandToInclude(inkBounds);
       }
     }
-    final target = EduBoardCamera.fitBounds(bounds, _viewport, topInset: 54, bottomInset: 68, pad: 18);
+    final pad = MediaQuery.paddingOf(context);
+    final target = EduBoardCamera.fitBounds(
+      bounds,
+      _viewport,
+      topInset: pad.top + 54,
+      bottomInset: pad.bottom + 68,
+      pad: 18,
+    );
     // At minimum zoom the outer ink may no longer fit. Keep the columns
     // visible first, shifting only as far as necessary to show both edges.
     if (bounds.width * target.zoom > _viewport.width && cards.width * target.zoom <= _viewport.width) {
       final start = target.worldToScreen(cards.topLeft).dx;
       final end = target.worldToScreen(cards.topRight).dx;
       final shift = start < 0 ? -start : math.min(0.0, _viewport.width - end);
-      _animateTo(_clearPenCase(target.translateBy(Offset(shift, 0)), cards));
+      _animateTo(_clearPenCase(target.translateBy(Offset(shift, 0)), cards), instant: instant);
     } else {
-      _animateTo(_clearPenCase(target, bounds));
+      _animateTo(_clearPenCase(target, bounds), instant: instant);
     }
   }
 
@@ -1720,25 +1743,11 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     widget.onSurfaceChanged?.call(next);
   }
 
-  static const _playbackSpeedPresets = <double>[0.8, 1.0, 1.25, 1.5];
-
-  double _nextPlaybackSpeed(double current) {
-    for (var i = 0; i < _playbackSpeedPresets.length; i++) {
-      if ((current - _playbackSpeedPresets[i]).abs() < 0.05) {
-        return _playbackSpeedPresets[(i + 1) % _playbackSpeedPresets.length];
-      }
+  void _setPlaybackSpeed(double next) {
+    _readAloud.setPlaybackRate(next);
+    if (_hasPlaybackIntent) {
+      _prefetchNextStepFor(_activeIndex);
     }
-    return 1.0;
-  }
-
-  String _formatPlaybackSpeed(double speed) {
-    if ((speed - speed.roundToDouble()).abs() < 0.01) {
-      return '${speed.toStringAsFixed(1)}×';
-    }
-    if ((speed * 10 - (speed * 10).round()).abs() < 0.01) {
-      return '${speed.toStringAsFixed(1)}×';
-    }
-    return '${speed.toStringAsFixed(2)}×';
   }
 
   void _selectTool(EduBoardTool next) {
@@ -3148,10 +3157,6 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     final surface = _surface;
     final safeBase = _safeExportTempStem(visibleDoc.id);
 
-    void showNotice(String msg) {
-      _showNotice(msg);
-    }
-
     Future<void> shareContent({
       required String content,
       required String ext,
@@ -3170,7 +3175,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
         );
       } catch (_) {
         await Clipboard.setData(ClipboardData(text: content));
-        showNotice(fallbackCopiedMsg);
+        _showNotice(fallbackCopiedMsg);
       }
     }
 
@@ -3208,7 +3213,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
                   Navigator.of(sheetCtx).pop();
                   final md = exportBoardToMarkdown(visibleDoc, strokes: strokes);
                   await Clipboard.setData(ClipboardData(text: md));
-                  showNotice('已复制 Markdown 学习单');
+                  _showNotice('已复制 Markdown 学习单');
                 },
               ),
               ListTile(
@@ -3252,7 +3257,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
                   Navigator.of(sheetCtx).pop();
                   final html = exportBoardToHtml(visibleDoc, strokes: strokes, surface: surface);
                   await Clipboard.setData(ClipboardData(text: html));
-                  showNotice('已复制可打印 HTML 源码');
+                  _showNotice('已复制可打印 HTML 源码');
                 },
               ),
             ],
@@ -3583,13 +3588,13 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
               }
               if (_voiceCallActive != on) setState(() => _voiceCallActive = on);
             },
+            onNotice: (msg) {
+              if (isCurrent()) _showNotice(msg, duration: const Duration(seconds: 4));
+            },
             playbackSpeed: readState.playbackRate,
             onPlaybackSpeedChanged: (next) {
               if (!isCurrent()) return;
-              _readAloud.setPlaybackRate(next);
-              if (_hasPlaybackIntent) {
-                _prefetchNextStepFor(_activeIndex);
-              }
+              _setPlaybackSpeed(next);
             },
             conversationFactory: factory == null ? null : () => isCurrent() ? factory() : null,
             controllerFactory: widget.voiceControllerFactory,
@@ -3612,6 +3617,9 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     final activeReadingPhase = readState.phaseOf(_readIdFor(activeStep));
     final canRevealMore = _revealedCount < _doc.steps.length;
     final revealInStrip = canRevealMore && (tightTitle || callInTitle);
+    // Keep the overflow menu reachable mid-call without squeezing a 4-button
+    // voice capsule below 40dp targets on ultra-narrow split panes with a rail toggle.
+    final moreInStrip = callInTitle && hasChatRail && width < 360;
     final hasClosedBook = _hasClosedBookFor(activeStep);
     final canSubmitVision = widget.onSubmitInkVision != null;
     final circledSteps = [
@@ -3633,6 +3641,145 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     final tonalBtnFg = scheme.onPrimaryContainer;
     final primaryPillBg = scheme.primary;
     final primaryPillFg = scheme.onPrimary;
+
+    Widget buildMoreButton({required bool inStrip}) => PopupMenuButton<String>(
+      key: const ValueKey('edu-board-more'),
+      tooltip: '更多操作',
+      padding: EdgeInsets.zero,
+      color: chromeBg,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(14),
+        side: BorderSide(color: chromeBorder),
+      ),
+      onSelected: (action) {
+        Feel.tick();
+        switch (action) {
+          case 'surface':
+            _cycleSurface();
+          case 'export':
+            unawaited(_showExportSheet(context));
+          case 'replay':
+            _replayCurrentStep();
+          case 'advance':
+            ref.read(eduBoardAdvanceModeProvider.notifier).toggle();
+          case 'speed':
+            final next = nextEduPlaybackSpeed(readState.playbackRate);
+            _setPlaybackSpeed(next);
+            _showNotice('语速 ${formatEduPlaybackSpeed(next)}');
+        }
+      },
+      itemBuilder: (menuCtx) => [
+        if (callInTitle)
+          PopupMenuItem<String>(
+            key: const ValueKey('edu-board-surface'),
+            value: 'surface',
+            child: Row(
+              children: [
+                Container(
+                  width: 12,
+                  height: 12,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: switch (_surface) {
+                      EduBoardSurface.whiteboard => const Color(0xFFF3EFE6),
+                      EduBoardSurface.gridPaper => const Color(0xFFD6E6FA),
+                      EduBoardSurface.chalkboard => scheme.primaryContainer,
+                    },
+                    border: Border.all(color: chromeAccent, width: 1.2),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Text('纸面：${_surface.label}', style: TextStyle(color: chromeFg)),
+              ],
+            ),
+          ),
+        PopupMenuItem<String>(
+          key: const ValueKey('edu-board-export'),
+          value: 'export',
+          child: Row(
+            children: [
+              Icon(AppIcons.share, size: 16, color: chromeFg),
+              const SizedBox(width: 10),
+              Text('导出学习单', style: TextStyle(color: chromeFg)),
+            ],
+          ),
+        ),
+        PopupMenuItem<String>(
+          key: const ValueKey('edu-board-replay'),
+          value: 'replay',
+          child: Row(
+            children: [
+              Icon(AppIcons.replay, size: 16, color: chromeFg),
+              const SizedBox(width: 10),
+              Text('重播当前步', style: TextStyle(color: chromeFg)),
+            ],
+          ),
+        ),
+        PopupMenuItem<String>(
+          key: const ValueKey('edu-board-advance-mode'),
+          value: 'advance',
+          child: Row(
+            children: [
+              Icon(stepByStep ? AppIcons.paused : AppIcons.play, size: 16, color: chromeAccent),
+              const SizedBox(width: 10),
+              Text(
+                '节奏：${advanceMode.label}',
+                style: TextStyle(color: chromeFg),
+              ),
+            ],
+          ),
+        ),
+        PopupMenuItem<String>(
+          key: const ValueKey('edu-board-playback-speed'),
+          value: 'speed',
+          child: Row(
+            children: [
+              Icon(AppIcons.readAloud, size: 16, color: chromeFg),
+              const SizedBox(width: 10),
+              Text(
+                '语速：${formatEduPlaybackSpeed(readState.playbackRate)}',
+                style: TextStyle(color: chromeFg),
+              ),
+            ],
+          ),
+        ),
+      ],
+      child: inStrip
+          ? Container(
+              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
+              decoration: BoxDecoration(
+                color: chromeBg,
+                borderRadius: BorderRadius.circular(999),
+                border: Border.all(color: chromeBorder),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(AppIcons.more, size: 13, color: chromeFg),
+                  const SizedBox(width: 3),
+                  Text(
+                    '更多',
+                    style: theme.textTheme.labelSmall?.copyWith(
+                      fontSize: narrow ? 10.5 : null,
+                      color: chromeFg,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ],
+              ),
+            )
+          : Container(
+              width: 36,
+              height: 36,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                color: chromeBg,
+                borderRadius: BorderRadius.circular(11),
+                border: Border.all(color: chromeBorder),
+              ),
+              child: Icon(AppIcons.more, size: 17, color: chromeFg),
+            ),
+    );
 
     return Scaffold(
       backgroundColor: studio?.boardPaper ?? switch (_surface) {
@@ -3731,7 +3878,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
             onViewportChanged: (size) {
               setState(() => _viewport = size);
               if (_overview) {
-                _fitOverview();
+                _fitOverview(instant: true);
               } else if (!_detached) {
                 _focusStep(_activeIndex, instant: true);
               }
@@ -3801,424 +3948,525 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
             },
           ),
 
-          // 2. Minimal Top Chrome Bar (single sleek row; no minimap, no redundant chapter bar, no handwrite mode toggle)
+          // 2. Minimal Top Chrome + Floating Side Pen Case in one vertical flow so
+          // the pen case always clears the live top bar, voice capsule, and sub-strip
+          // without blocking pointer hit-testing on empty canvas space.
           Positioned(
             top: topPad + 6,
-            left: 10,
-            right: 10,
+            left: 0,
+            right: 0,
+            bottom: bottomPad + 60,
             child: Column(
-              key: const ValueKey('edu-board-top-chrome'),
               crossAxisAlignment: CrossAxisAlignment.stretch,
-              mainAxisSize: MainAxisSize.min,
               children: [
-                Row(
-                  crossAxisAlignment: CrossAxisAlignment.center,
-                  children: [
-                    _CircleGlassKey(
-                      key: const ValueKey('edu-board-close'),
-                      icon: widget.embedded ? AppIcons.close : AppIcons.back,
-                      tooltip: _closeTooltip,
-                      size: 36,
-                      bg: chromeBg,
-                      border: chromeBorder,
-                      fg: chromeFg,
-                      onTap: _handleClose,
-                    ),
-                    const SizedBox(width: 6),
-                    if (callInTitle)
-                      Expanded(child: voiceDock(compact: true))
-                    else ...[
-                      Expanded(
-                        child: ClipRRect(
-                          borderRadius: BorderRadius.circular(18),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                  child: Column(
+                    key: const ValueKey('edu-board-top-chrome'),
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          _CircleGlassKey(
+                            key: const ValueKey('edu-board-close'),
+                            icon: widget.embedded ? AppIcons.close : AppIcons.back,
+                            tooltip: _closeTooltip,
+                            size: 36,
+                            bg: chromeBg,
+                            border: chromeBorder,
+                            fg: chromeFg,
+                            onTap: _handleClose,
+                          ),
+                          const SizedBox(width: 6),
+                          if (callInTitle)
+                            Expanded(child: voiceDock(compact: true))
+                          else ...[
+                            Expanded(
+                              child: ClipRRect(
+                                borderRadius: BorderRadius.circular(18),
+                                child: Container(
+                                  constraints: const BoxConstraints(minHeight: 36),
+                                  decoration: BoxDecoration(
+                                    color: chromeBg,
+                                    borderRadius: BorderRadius.circular(18),
+                                    border: Border.all(color: chromeBorder),
+                                  ),
+                                  child: Stack(
+                                    alignment: Alignment.center,
+                                    children: [
+                                      Padding(
+                                        padding: EdgeInsets.symmetric(
+                                          horizontal: width < 360 ? 8 : 12,
+                                          vertical: 5,
+                                        ),
+                                        child: LayoutBuilder(
+                                          builder: (context, titleBox) {
+                                            final scale = MediaQuery.textScalerOf(context).scale(1.0);
+                                            final showCounter = titleBox.maxWidth >= 88 * scale;
+                                            final showInlineReveal = canRevealMore && !revealInStrip;
+                                            final counterText = _isTutorial && titleBox.maxWidth >= 190 * scale
+                                                ? '教程示例 · ${_activeIndex + 1}/${_doc.steps.length}'
+                                                : '${_activeIndex + 1}/${_doc.steps.length}';
+                                            return Row(
+                                              children: [
+                                                Expanded(
+                                                  child: Text(
+                                                    _doc.title,
+                                                    maxLines: 1,
+                                                    overflow: TextOverflow.ellipsis,
+                                                    style: theme.textTheme.labelLarge?.copyWith(
+                                                      color: chromeFg,
+                                                      fontWeight: FontWeight.w600,
+                                                    ),
+                                                  ),
+                                                ),
+                                                if (showCounter) ...[
+                                                  const SizedBox(width: 6),
+                                                  Text(
+                                                    counterText,
+                                                    style: AppType.tabular(
+                                                      theme.textTheme.labelSmall!.copyWith(
+                                                        color: chromeSubFg,
+                                                        fontSize: 11,
+                                                      ),
+                                                    ),
+                                                  ),
+                                                ],
+                                                if (showInlineReveal) ...[
+                                                  const SizedBox(width: 6),
+                                                  InkWell(
+                                                    key: const ValueKey('edu-board-reveal-all'),
+                                                    onTap: _revealAll,
+                                                    borderRadius: BorderRadius.circular(10),
+                                                    child: Padding(
+                                                      padding: EdgeInsets.symmetric(
+                                                        horizontal: compactTop ? 4 : 7,
+                                                        vertical: 2,
+                                                      ),
+                                                      child: Text(
+                                                        compactTop ? '全展' : '全部展开',
+                                                        style: theme.textTheme.labelSmall?.copyWith(
+                                                          color: chromeAccent,
+                                                          fontWeight: FontWeight.w700,
+                                                          fontSize: compactTop ? 11 : null,
+                                                        ),
+                                                      ),
+                                                    ),
+                                                  ),
+                                                ],
+                                              ],
+                                            );
+                                          },
+                                        ),
+                                      ),
+                                      Positioned(
+                                        left: 0,
+                                        right: 0,
+                                        bottom: 0,
+                                        height: 2,
+                                        child: FractionallySizedBox(
+                                          alignment: Alignment.centerLeft,
+                                          widthFactor: ((_activeIndex + 1) / _doc.steps.length).clamp(0.0, 1.0),
+                                          child: ColoredBox(color: chromeAccent.withValues(alpha: 0.72)),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ],
+                          if (!callInTitle) ...[
+                            const SizedBox(width: 5),
+                            voiceDock(compact: compactTop),
+                            const SizedBox(width: 5),
+                            // Board surface switcher: 暖白板 / 方格纸 / 黑板
+                            Tooltip(
+                              message: '切换纸面（暖白板 / 方格纸 / 黑板）',
+                              child: InkWell(
+                                key: const ValueKey('edu-board-surface'),
+                                onTap: _cycleSurface,
+                                borderRadius: BorderRadius.circular(11),
+                                child: Container(
+                                  height: 36,
+                                  padding: EdgeInsets.symmetric(horizontal: compactTop ? 8 : 10),
+                                  decoration: BoxDecoration(
+                                    color: chromeBg,
+                                    borderRadius: BorderRadius.circular(11),
+                                    border: Border.all(color: chromeBorder),
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Container(
+                                        width: 10,
+                                        height: 10,
+                                        decoration: BoxDecoration(
+                                          shape: BoxShape.circle,
+                                          color: switch (_surface) {
+                                            EduBoardSurface.whiteboard => const Color(0xFFF3EFE6),
+                                            EduBoardSurface.gridPaper => const Color(0xFFD6E6FA),
+                                            EduBoardSurface.chalkboard => scheme.primaryContainer,
+                                          },
+                                          border: Border.all(color: chromeAccent, width: 1.2),
+                                        ),
+                                      ),
+                                      if (!compactTop) ...[
+                                        const SizedBox(width: 5),
+                                        Text(
+                                          _surface.label,
+                                          style: theme.textTheme.labelSmall?.copyWith(
+                                            color: chromeFg,
+                                            fontWeight: FontWeight.w600,
+                                          ),
+                                        ),
+                                      ],
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ],
+                          if (!moreInStrip) ...[
+                            const SizedBox(width: 5),
+                            buildMoreButton(inStrip: false),
+                          ],
+                          if (hasChatRail) ...[
+                            const SizedBox(width: 5),
+                            EduBoardRailTogglePill(
+                              collapsed: widget.chatRailCollapsed,
+                              hasUnread: widget.hasUnreadChat,
+                              compact: compactTop,
+                              bg: chromeBg,
+                              border: chromeBorder,
+                              fg: chromeFg,
+                              accent: chromeAccent,
+                              chalk: chalk,
+                              pulseHint: widget.showChatRailHint,
+                              onTap: () {
+                                Feel.tick();
+                                widget.onDismissChatRailHint?.call();
+                                widget.onToggleChatRail!.call();
+                              },
+                            ),
+                          ],
+                        ],
+                      ),
+                      // Actionable status chips ONLY when actually needed (live streaming / closed-book gate / active teacher cues / tight reveal-all)
+                      ValueListenableBuilder<int>(
+                        valueListenable: _cueCountNotifier,
+                        builder: (context, cueCount, _) {
+                          final showClosedBook = !_overview && hasClosedBook;
+                          final showCues = !_overview && cueCount > 0;
+                          if (!widget.isStreaming && !revealInStrip && !showClosedBook && !showCues && !moreInStrip) {
+                            return const SizedBox.shrink();
+                          }
+                          // Never leak unapproved incoming hint/result titles during ledger-gated study sessions.
+                          final pendingTitle = widget.study == null ? widget.pendingStepTitle?.trim() : null;
+                          final items = <Widget>[
+                            if (widget.isStreaming)
+                              Container(
+                                key: const ValueKey('edu-board-streaming-pill'),
+                                constraints: BoxConstraints(
+                                  maxWidth: math.max(0.0, math.min(width - 24.0, 340.0)),
+                                ),
+                                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
+                                decoration: BoxDecoration(
+                                  color: chromeBg,
+                                  borderRadius: BorderRadius.circular(999),
+                                  border: Border.all(color: chromeAccent.withValues(alpha: 0.5)),
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Container(
+                                      width: 7,
+                                      height: 7,
+                                      decoration: BoxDecoration(
+                                        color: chromeAccent,
+                                        shape: BoxShape.circle,
+                                      ),
+                                    ),
+                                    const SizedBox(width: 6),
+                                    Flexible(
+                                      child: Text(
+                                        pendingTitle != null && pendingTitle.isNotEmpty
+                                            ? '正在边写边讲… $pendingTitle'
+                                            : '正在边写边讲…',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: theme.textTheme.labelSmall?.copyWith(
+                                          fontSize: narrow ? 10.5 : null,
+                                          color: chromeFg,
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            if (revealInStrip)
+                              _InlinePillChip(
+                                key: const ValueKey('edu-board-reveal-all'),
+                                label: '全部展开',
+                                selected: true,
+                                accent: chromeAccent,
+                                fg: chromeFg,
+                                border: chromeBorder,
+                                onTap: _revealAll,
+                              ),
+                            if (showClosedBook)
+                              InkWell(
+                                key: const ValueKey('edu-board-closed-book'),
+                                onTap: () => unawaited(_openClosedBook(activeStep)),
+                                borderRadius: BorderRadius.circular(999),
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
+                                  decoration: BoxDecoration(
+                                    color: chromeAccent.withValues(alpha: chalk ? 0.24 : 0.14),
+                                    borderRadius: BorderRadius.circular(999),
+                                    border: Border.all(color: chromeAccent.withValues(alpha: 0.65)),
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(AppIcons.verified, size: 12, color: chromeAccent),
+                                      const SizedBox(width: 4),
+                                      Text(
+                                        '闭卷自测',
+                                        style: theme.textTheme.labelSmall?.copyWith(
+                                          fontSize: narrow ? 10.5 : null,
+                                          color: chromeAccent,
+                                          fontWeight: FontWeight.w700,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            if (showCues)
+                              InkWell(
+                                key: const ValueKey('edu-board-clear-cues'),
+                                onTap: () {
+                                  Feel.tick();
+                                  _clearActiveCues(showNotice: true);
+                                },
+                                borderRadius: BorderRadius.circular(999),
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
+                                  decoration: BoxDecoration(
+                                    color: chromeBg,
+                                    borderRadius: BorderRadius.circular(999),
+                                    border: Border.all(color: chromeBorder),
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(AppIcons.clearAll, size: 12, color: chromeSubFg),
+                                      const SizedBox(width: 4),
+                                      Text(
+                                        '清批注($cueCount)',
+                                        style: theme.textTheme.labelSmall?.copyWith(
+                                          fontSize: narrow ? 10.5 : null,
+                                          color: chromeFg,
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            if (moreInStrip) buildMoreButton(inStrip: true),
+                          ];
+                          return Padding(
+                            padding: const EdgeInsets.only(top: 6),
+                            child: SingleChildScrollView(
+                              scrollDirection: Axis.horizontal,
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  for (var i = 0; i < items.length; i++) ...[
+                                    if (i > 0) const SizedBox(width: 6),
+                                    items[i],
+                                  ],
+                                ],
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+                    ],
+                  ),
+                ),
+                // Floating Side Pen Case (left edge by default, flippable to right edge).
+                Expanded(
+                  child: LayoutBuilder(
+                    builder: (context, penBox) {
+                      if (penBox.maxHeight < 48) return const SizedBox.shrink();
+                      final topGap = math.min(6.0, math.max(0.0, penBox.maxHeight - 48.0));
+                      return Padding(
+                        padding: EdgeInsets.fromLTRB(10, topGap, 10, 0),
+                        child: AnimatedAlign(
+                          duration: EduBoardMotion.of(context, EduBoardMotion.penCaseFlip),
+                          curve: EduBoardMotion.penCaseFlipCurve,
+                          alignment: _penCaseOnRight ? Alignment.centerRight : Alignment.centerLeft,
                           child: Container(
-                            constraints: const BoxConstraints(minHeight: 36),
+                            key: const ValueKey('edu-board-side-pencase'),
+                            padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 6),
                             decoration: BoxDecoration(
                               color: chromeBg,
                               borderRadius: BorderRadius.circular(18),
                               border: Border.all(color: chromeBorder),
-                            ),
-                            child: Stack(
-                              alignment: Alignment.center,
-                              children: [
-                                Padding(
-                                  padding: EdgeInsets.symmetric(
-                                    horizontal: width < 360 ? 8 : 12,
-                                    vertical: 5,
-                                  ),
-                                  child: LayoutBuilder(
-                                    builder: (context, titleBox) {
-                                      final scale = MediaQuery.textScalerOf(context).scale(1.0);
-                                      final showCounter = titleBox.maxWidth >= 88 * scale;
-                                      final showInlineReveal = canRevealMore && !revealInStrip;
-                                      final counterText = _isTutorial && titleBox.maxWidth >= 190 * scale
-                                          ? '教程示例 · ${_activeIndex + 1}/${_doc.steps.length}'
-                                          : '${_activeIndex + 1}/${_doc.steps.length}';
-                                      return Row(
-                                        children: [
-                                          Expanded(
-                                            child: Text(
-                                              _doc.title,
-                                              maxLines: 1,
-                                              overflow: TextOverflow.ellipsis,
-                                              style: theme.textTheme.labelLarge?.copyWith(
-                                                color: chromeFg,
-                                                fontWeight: FontWeight.w600,
-                                              ),
-                                            ),
-                                          ),
-                                          if (showCounter) ...[
-                                            const SizedBox(width: 6),
-                                            Text(
-                                              counterText,
-                                              style: AppType.tabular(
-                                                theme.textTheme.labelSmall!.copyWith(
-                                                  color: chromeSubFg,
-                                                  fontSize: 11,
-                                                ),
-                                              ),
-                                            ),
-                                          ],
-                                          if (showInlineReveal) ...[
-                                            const SizedBox(width: 6),
-                                            InkWell(
-                                              key: const ValueKey('edu-board-reveal-all'),
-                                              onTap: _revealAll,
-                                              borderRadius: BorderRadius.circular(10),
-                                              child: Padding(
-                                                padding: EdgeInsets.symmetric(
-                                                  horizontal: compactTop ? 4 : 7,
-                                                  vertical: 2,
-                                                ),
-                                                child: Text(
-                                                  compactTop ? '全展' : '全部展开',
-                                                  style: theme.textTheme.labelSmall?.copyWith(
-                                                    color: chromeAccent,
-                                                    fontWeight: FontWeight.w700,
-                                                    fontSize: compactTop ? 11 : null,
-                                                  ),
-                                                ),
-                                              ),
-                                            ),
-                                          ],
-                                        ],
-                                      );
-                                    },
-                                  ),
-                                ),
-                                Positioned(
-                                  left: 0,
-                                  right: 0,
-                                  bottom: 0,
-                                  height: 2,
-                                  child: FractionallySizedBox(
-                                    alignment: Alignment.centerLeft,
-                                    widthFactor: ((_activeIndex + 1) / _doc.steps.length).clamp(0.0, 1.0),
-                                    child: ColoredBox(color: chromeAccent.withValues(alpha: 0.72)),
-                                  ),
+                              boxShadow: [
+                                BoxShadow(
+                                  color: Colors.black.withValues(alpha: 0.10),
+                                  blurRadius: 14,
+                                  offset: const Offset(0, 4),
                                 ),
                               ],
                             ),
-                          ),
-                        ),
-                      ),
-                    ],
-                    if (!callInTitle) ...[
-                      const SizedBox(width: 5),
-                      voiceDock(compact: compactTop),
-                      const SizedBox(width: 5),
-                      // Board surface switcher: 暖白板 / 方格纸 / 黑板
-                      Tooltip(
-                        message: '切换纸面（暖白板 / 方格纸 / 黑板）',
-                        child: InkWell(
-                          key: const ValueKey('edu-board-surface'),
-                          onTap: _cycleSurface,
-                          borderRadius: BorderRadius.circular(11),
-                          child: Container(
-                            height: 36,
-                            padding: EdgeInsets.symmetric(horizontal: compactTop ? 8 : 10),
-                            decoration: BoxDecoration(
-                              color: chromeBg,
-                              borderRadius: BorderRadius.circular(11),
-                              border: Border.all(color: chromeBorder),
-                            ),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Container(
-                                  width: 10,
-                                  height: 10,
-                                  decoration: BoxDecoration(
-                                    shape: BoxShape.circle,
-                                    color: switch (_surface) {
-                                      EduBoardSurface.whiteboard => const Color(0xFFF3EFE6),
-                                      EduBoardSurface.gridPaper => const Color(0xFFD6E6FA),
-                                      EduBoardSurface.chalkboard => scheme.primaryContainer,
-                                    },
-                                    border: Border.all(color: chromeAccent, width: 1.2),
+                            child: SingleChildScrollView(
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  _SideToolIcon(
+                                    key: const ValueKey('tool-pan'),
+                                    icon: AppIcons.phoneControl,
+                                    tooltip: '拖动白板',
+                                    selected: _tool == EduBoardTool.pan,
+                                    defaultFg: chromeFg,
+                                    onTap: () => _selectTool(EduBoardTool.pan),
                                   ),
-                                ),
-                                if (!compactTop) ...[
-                                  const SizedBox(width: 5),
-                                  Text(
-                                    _surface.label,
-                                    style: theme.textTheme.labelSmall?.copyWith(
-                                      color: chromeFg,
-                                      fontWeight: FontWeight.w600,
-                                    ),
+                                  _SideToolIcon(
+                                    key: const ValueKey('tool-blue'),
+                                    icon: AppIcons.edit,
+                                    tooltip: chalk ? '蓝粉笔' : '蓝笔',
+                                    tint: chalk ? const Color(0xFF7FD0FF) : const Color(0xFF2754C9),
+                                    selected: _tool == EduBoardTool.bluePen,
+                                    defaultFg: chromeFg,
+                                    onTap: () => _selectTool(EduBoardTool.bluePen),
+                                  ),
+                                  _SideToolIcon(
+                                    key: const ValueKey('tool-red'),
+                                    icon: AppIcons.edit,
+                                    tooltip: chalk ? '红粉笔' : '红笔',
+                                    tint: chalk ? const Color(0xFFFF9080) : const Color(0xFFDB4B37),
+                                    selected: _tool == EduBoardTool.redPen,
+                                    defaultFg: chromeFg,
+                                    onTap: () => _selectTool(EduBoardTool.redPen),
+                                  ),
+                                  _SideToolIcon(
+                                    key: const ValueKey('tool-highlighter'),
+                                    icon: AppIcons.tip,
+                                    tooltip: '荧光笔',
+                                    tint: const Color(0xFFD97706),
+                                    selected: _tool == EduBoardTool.highlighter,
+                                    defaultFg: chromeFg,
+                                    onTap: () => _selectTool(EduBoardTool.highlighter),
+                                  ),
+                                  _SideToolIcon(
+                                    key: const ValueKey('tool-laser'),
+                                    icon: AppIcons.featured,
+                                    tooltip: '激光笔',
+                                    tint: const Color(0xFFFF3B30),
+                                    selected: _tool == EduBoardTool.laser,
+                                    defaultFg: chromeFg,
+                                    onTap: () => _selectTool(EduBoardTool.laser),
+                                  ),
+                                  _SideToolIcon(
+                                    key: const ValueKey('tool-eraser'),
+                                    icon: AppIcons.clearAll,
+                                    tooltip: '橡皮',
+                                    selected: _tool == EduBoardTool.eraser,
+                                    defaultFg: chromeFg,
+                                    onTap: () => _selectTool(EduBoardTool.eraser),
+                                  ),
+                                  _SideToolIcon(
+                                    key: const ValueKey('tool-lasso'),
+                                    icon: AppIcons.quote,
+                                    tooltip: '圈选追问',
+                                    selected: _tool == EduBoardTool.lasso,
+                                    defaultFg: chromeFg,
+                                    onTap: () => _selectTool(EduBoardTool.lasso),
+                                  ),
+                                  Padding(
+                                    padding: const EdgeInsets.symmetric(vertical: 4),
+                                    child: Container(width: 20, height: 1, color: chromeBorder),
+                                  ),
+                                  _SideToolIcon(
+                                    key: const ValueKey('tool-undo'),
+                                    icon: AppIcons.skipBack,
+                                    tooltip: '撤销',
+                                    selected: false,
+                                    defaultFg: _ink.canUndo ? chromeFg : chromeFg.withValues(alpha: 0.28),
+                                    onTap: _ink.canUndo
+                                        ? () {
+                                            if (_ink.undo()) {
+                                              setState(() {
+                                                _inkVersion++;
+                                                _reconcileCircledInk();
+                                              });
+                                              unawaited(_persistInk());
+                                            }
+                                          }
+                                        : null,
+                                  ),
+                                  _SideToolIcon(
+                                    key: const ValueKey('tool-redo'),
+                                    icon: AppIcons.skipForward,
+                                    tooltip: '重做',
+                                    selected: false,
+                                    defaultFg: _ink.canRedo ? chromeFg : chromeFg.withValues(alpha: 0.28),
+                                    onTap: _ink.canRedo
+                                        ? () {
+                                            if (_ink.redo()) {
+                                              setState(() {
+                                                _inkVersion++;
+                                                _reconcileCircledInk();
+                                              });
+                                              unawaited(_persistInk());
+                                            }
+                                          }
+                                        : null,
+                                  ),
+                                  Padding(
+                                    padding: const EdgeInsets.symmetric(vertical: 4),
+                                    child: Container(width: 20, height: 1, color: chromeBorder),
+                                  ),
+                                  _SideToolIcon(
+                                    key: const ValueKey('tool-fit'),
+                                    icon: AppIcons.fullscreen,
+                                    tooltip: '全览白板',
+                                    selected: _overview,
+                                    defaultFg: chromeFg,
+                                    onTap: _toggleOverview,
+                                  ),
+                                  _SideToolIcon(
+                                    key: const ValueKey('side-dock-flip'),
+                                    icon: AppIcons.swap,
+                                    tooltip: _penCaseOnRight ? '笔盒移至左侧' : '笔盒移至右侧',
+                                    selected: false,
+                                    defaultFg: chromeSubFg,
+                                    onTap: () {
+                                      Feel.tick();
+                                      setState(() => _penCaseOnRight = !_penCaseOnRight);
+                                      if (_overview) {
+                                        _fitOverview();
+                                      } else if (!_detached) {
+                                        _focusStep(_activeIndex);
+                                      }
+                                    },
                                   ),
                                 ],
-                              ],
-                            ),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 5),
-                      // Overflow menu for secondary utilities (export, replay, pacing, speed)
-                      PopupMenuButton<String>(
-                        key: const ValueKey('edu-board-more'),
-                        tooltip: '更多操作',
-                        padding: EdgeInsets.zero,
-                        color: chromeBg,
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(14),
-                          side: BorderSide(color: chromeBorder),
-                        ),
-                        onSelected: (action) {
-                          Feel.tick();
-                          switch (action) {
-                            case 'export':
-                              unawaited(_showExportSheet(context));
-                            case 'replay':
-                              _replayCurrentStep();
-                            case 'advance':
-                              ref.read(eduBoardAdvanceModeProvider.notifier).toggle();
-                            case 'speed':
-                              final next = _nextPlaybackSpeed(readState.playbackRate);
-                              _readAloud.setPlaybackRate(next);
-                              if (_hasPlaybackIntent) _prefetchNextStepFor(_activeIndex);
-                              _showNotice('语速 ${_formatPlaybackSpeed(next)}');
-                          }
-                        },
-                        itemBuilder: (menuCtx) => [
-                          PopupMenuItem<String>(
-                            key: const ValueKey('edu-board-export'),
-                            value: 'export',
-                            child: Row(
-                              children: [
-                                Icon(AppIcons.share, size: 16, color: chromeFg),
-                                const SizedBox(width: 10),
-                                Text('导出学习单', style: TextStyle(color: chromeFg)),
-                              ],
-                            ),
-                          ),
-                          PopupMenuItem<String>(
-                            key: const ValueKey('edu-board-replay'),
-                            value: 'replay',
-                            child: Row(
-                              children: [
-                                Icon(AppIcons.replay, size: 16, color: chromeFg),
-                                const SizedBox(width: 10),
-                                Text('重播当前步', style: TextStyle(color: chromeFg)),
-                              ],
-                            ),
-                          ),
-                          PopupMenuItem<String>(
-                            key: const ValueKey('edu-board-advance-mode'),
-                            value: 'advance',
-                            child: Row(
-                              children: [
-                                Icon(stepByStep ? AppIcons.paused : AppIcons.play, size: 16, color: chromeAccent),
-                                const SizedBox(width: 10),
-                                Text(
-                                  '节奏：${advanceMode.label}',
-                                  style: TextStyle(color: chromeFg),
-                                ),
-                              ],
-                            ),
-                          ),
-                          PopupMenuItem<String>(
-                            key: const ValueKey('edu-board-playback-speed'),
-                            value: 'speed',
-                            child: Row(
-                              children: [
-                                Icon(AppIcons.readAloud, size: 16, color: chromeFg),
-                                const SizedBox(width: 10),
-                                Text(
-                                  '语速：${_formatPlaybackSpeed(readState.playbackRate)}',
-                                  style: TextStyle(color: chromeFg),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ],
-                        child: Container(
-                          width: 36,
-                          height: 36,
-                          alignment: Alignment.center,
-                          decoration: BoxDecoration(
-                            color: chromeBg,
-                            borderRadius: BorderRadius.circular(11),
-                            border: Border.all(color: chromeBorder),
-                          ),
-                          child: Icon(AppIcons.more, size: 17, color: chromeFg),
-                        ),
-                      ),
-                    ],
-                    if (hasChatRail) ...[
-                      const SizedBox(width: 5),
-                      EduBoardRailTogglePill(
-                        collapsed: widget.chatRailCollapsed,
-                        hasUnread: widget.hasUnreadChat,
-                        compact: compactTop,
-                        bg: chromeBg,
-                        border: chromeBorder,
-                        fg: chromeFg,
-                        accent: chromeAccent,
-                        chalk: chalk,
-                        pulseHint: widget.showChatRailHint,
-                        onTap: () {
-                          Feel.tick();
-                          widget.onDismissChatRailHint?.call();
-                          widget.onToggleChatRail!.call();
-                        },
-                      ),
-                    ],
-                  ],
-                ),
-                // Actionable status chips ONLY when actually needed (live streaming / closed-book gate / active teacher cues / tight reveal-all)
-                ValueListenableBuilder<int>(
-                  valueListenable: _cueCountNotifier,
-                  builder: (context, cueCount, _) {
-                    final showClosedBook = !_overview && hasClosedBook;
-                    final showCues = !_overview && cueCount > 0;
-                    if (!widget.isStreaming && !revealInStrip && !showClosedBook && !showCues) {
-                      return const SizedBox.shrink();
-                    }
-                    final pendingTitle = widget.pendingStepTitle?.trim();
-                    final items = <Widget>[
-                      if (widget.isStreaming)
-                        Container(
-                          key: const ValueKey('edu-board-streaming-pill'),
-                          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
-                          decoration: BoxDecoration(
-                            color: chromeBg,
-                            borderRadius: BorderRadius.circular(999),
-                            border: Border.all(color: chromeAccent.withValues(alpha: 0.5)),
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Container(
-                                width: 7,
-                                height: 7,
-                                decoration: BoxDecoration(
-                                  color: chromeAccent,
-                                  shape: BoxShape.circle,
-                                ),
                               ),
-                              const SizedBox(width: 6),
-                              Text(
-                                pendingTitle != null && pendingTitle.isNotEmpty
-                                    ? '正在边写边讲… $pendingTitle'
-                                    : '正在边写边讲…',
-                                style: theme.textTheme.labelSmall?.copyWith(
-                                  fontSize: narrow ? 10.5 : null,
-                                  color: chromeFg,
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      if (revealInStrip)
-                        _InlinePillChip(
-                          key: const ValueKey('edu-board-reveal-all'),
-                          label: '全部展开',
-                          selected: true,
-                          accent: chromeAccent,
-                          fg: chromeFg,
-                          border: chromeBorder,
-                          onTap: _revealAll,
-                        ),
-                      if (showClosedBook)
-                        InkWell(
-                          key: const ValueKey('edu-board-closed-book'),
-                          onTap: () => unawaited(_openClosedBook(activeStep)),
-                          borderRadius: BorderRadius.circular(999),
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
-                            decoration: BoxDecoration(
-                              color: chromeAccent.withValues(alpha: chalk ? 0.24 : 0.14),
-                              borderRadius: BorderRadius.circular(999),
-                              border: Border.all(color: chromeAccent.withValues(alpha: 0.65)),
-                            ),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Icon(AppIcons.verified, size: 12, color: chromeAccent),
-                                const SizedBox(width: 4),
-                                Text(
-                                  '闭卷自测',
-                                  style: theme.textTheme.labelSmall?.copyWith(
-                                    fontSize: narrow ? 10.5 : null,
-                                    color: chromeAccent,
-                                    fontWeight: FontWeight.w700,
-                                  ),
-                                ),
-                              ],
                             ),
                           ),
                         ),
-                      if (showCues)
-                        InkWell(
-                          key: const ValueKey('edu-board-clear-cues'),
-                          onTap: () {
-                            Feel.tick();
-                            _clearActiveCues(showNotice: true);
-                          },
-                          borderRadius: BorderRadius.circular(999),
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
-                            decoration: BoxDecoration(
-                              color: chromeBg,
-                              borderRadius: BorderRadius.circular(999),
-                              border: Border.all(color: chromeBorder),
-                            ),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Icon(AppIcons.clearAll, size: 12, color: chromeSubFg),
-                                const SizedBox(width: 4),
-                                Text(
-                                  '清批注($cueCount)',
-                                  style: theme.textTheme.labelSmall?.copyWith(
-                                    fontSize: narrow ? 10.5 : null,
-                                    color: chromeFg,
-                                    fontWeight: FontWeight.w600,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
-                    ];
-                    return Padding(
-                      padding: const EdgeInsets.only(top: 6),
-                      child: SingleChildScrollView(
-                        scrollDirection: Axis.horizontal,
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            for (var i = 0; i < items.length; i++) ...[
-                              if (i > 0) const SizedBox(width: 6),
-                              items[i],
-                            ],
-                          ],
-                        ),
-                      ),
-                    );
-                  },
+                      );
+                    },
+                  ),
                 ),
               ],
             ),
@@ -4296,168 +4544,6 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
                             ),
                           ),
                         ),
-                ),
-              ),
-            ),
-          ),
-
-          // 2.5 Default Left-Edge Floating Pen Case (flippable to right edge for left-handed writing)
-          AnimatedPositioned(
-            duration: EduBoardMotion.of(context, EduBoardMotion.penCaseFlip),
-            curve: EduBoardMotion.penCaseFlipCurve,
-            left: _penCaseOnRight ? math.max(10.0, width - 56.0) : 10.0,
-            top: topPad + (_voiceCallActive ? 80 : 54),
-            bottom: bottomPad + 60,
-            child: Center(
-              child: Container(
-                key: const ValueKey('edu-board-side-pencase'),
-                padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 6),
-                decoration: BoxDecoration(
-                  color: chromeBg,
-                  borderRadius: BorderRadius.circular(18),
-                  border: Border.all(color: chromeBorder),
-                  boxShadow: [
-                    BoxShadow(
-                      color: Colors.black.withValues(alpha: 0.10),
-                      blurRadius: 14,
-                      offset: const Offset(0, 4),
-                    ),
-                  ],
-                ),
-                child: SingleChildScrollView(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      _SideToolIcon(
-                        key: const ValueKey('tool-pan'),
-                        icon: AppIcons.phoneControl,
-                        tooltip: '拖动白板',
-                        selected: _tool == EduBoardTool.pan,
-                        defaultFg: chromeFg,
-                        onTap: () => _selectTool(EduBoardTool.pan),
-                      ),
-                      _SideToolIcon(
-                        key: const ValueKey('tool-blue'),
-                        icon: AppIcons.edit,
-                        tooltip: chalk ? '蓝粉笔' : '蓝笔',
-                        tint: chalk ? const Color(0xFF7FD0FF) : const Color(0xFF2754C9),
-                        selected: _tool == EduBoardTool.bluePen,
-                        defaultFg: chromeFg,
-                        onTap: () => _selectTool(EduBoardTool.bluePen),
-                      ),
-                      _SideToolIcon(
-                        key: const ValueKey('tool-red'),
-                        icon: AppIcons.edit,
-                        tooltip: chalk ? '红粉笔' : '红笔',
-                        tint: chalk ? const Color(0xFFFF9080) : const Color(0xFFDB4B37),
-                        selected: _tool == EduBoardTool.redPen,
-                        defaultFg: chromeFg,
-                        onTap: () => _selectTool(EduBoardTool.redPen),
-                      ),
-                      _SideToolIcon(
-                        key: const ValueKey('tool-highlighter'),
-                        icon: AppIcons.tip,
-                        tooltip: '荧光笔',
-                        tint: const Color(0xFFD97706),
-                        selected: _tool == EduBoardTool.highlighter,
-                        defaultFg: chromeFg,
-                        onTap: () => _selectTool(EduBoardTool.highlighter),
-                      ),
-                      _SideToolIcon(
-                        key: const ValueKey('tool-laser'),
-                        icon: AppIcons.featured,
-                        tooltip: '激光笔',
-                        tint: const Color(0xFFFF3B30),
-                        selected: _tool == EduBoardTool.laser,
-                        defaultFg: chromeFg,
-                        onTap: () => _selectTool(EduBoardTool.laser),
-                      ),
-                      _SideToolIcon(
-                        key: const ValueKey('tool-eraser'),
-                        icon: AppIcons.clearAll,
-                        tooltip: '橡皮',
-                        selected: _tool == EduBoardTool.eraser,
-                        defaultFg: chromeFg,
-                        onTap: () => _selectTool(EduBoardTool.eraser),
-                      ),
-                      _SideToolIcon(
-                        key: const ValueKey('tool-lasso'),
-                        icon: AppIcons.quote,
-                        tooltip: '圈选追问',
-                        selected: _tool == EduBoardTool.lasso,
-                        defaultFg: chromeFg,
-                        onTap: () => _selectTool(EduBoardTool.lasso),
-                      ),
-                      Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 4),
-                        child: Container(width: 20, height: 1, color: chromeBorder),
-                      ),
-                      _SideToolIcon(
-                        key: const ValueKey('tool-undo'),
-                        icon: AppIcons.skipBack,
-                        tooltip: '撤销',
-                        selected: false,
-                        defaultFg: _ink.canUndo ? chromeFg : chromeFg.withValues(alpha: 0.28),
-                        onTap: _ink.canUndo
-                            ? () {
-                                if (_ink.undo()) {
-                                  setState(() {
-                                    _inkVersion++;
-                                    _reconcileCircledInk();
-                                  });
-                                  unawaited(_persistInk());
-                                }
-                              }
-                            : null,
-                      ),
-                      _SideToolIcon(
-                        key: const ValueKey('tool-redo'),
-                        icon: AppIcons.skipForward,
-                        tooltip: '重做',
-                        selected: false,
-                        defaultFg: _ink.canRedo ? chromeFg : chromeFg.withValues(alpha: 0.28),
-                        onTap: _ink.canRedo
-                            ? () {
-                                if (_ink.redo()) {
-                                  setState(() {
-                                    _inkVersion++;
-                                    _reconcileCircledInk();
-                                  });
-                                  unawaited(_persistInk());
-                                }
-                              }
-                            : null,
-                      ),
-                      Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 4),
-                        child: Container(width: 20, height: 1, color: chromeBorder),
-                      ),
-                      _SideToolIcon(
-                        key: const ValueKey('tool-fit'),
-                        icon: AppIcons.fullscreen,
-                        tooltip: '全览白板',
-                        selected: _overview,
-                        defaultFg: chromeFg,
-                        onTap: _toggleOverview,
-                      ),
-                      _SideToolIcon(
-                        key: const ValueKey('side-dock-flip'),
-                        icon: AppIcons.swap,
-                        tooltip: _penCaseOnRight ? '笔盒移至左侧' : '笔盒移至右侧',
-                        selected: false,
-                        defaultFg: chromeSubFg,
-                        onTap: () {
-                          Feel.tick();
-                          setState(() => _penCaseOnRight = !_penCaseOnRight);
-                          if (_overview) {
-                            _fitOverview();
-                          } else if (!_detached) {
-                            _focusStep(_activeIndex);
-                          }
-                        },
-                      ),
-                    ],
-                  ),
                 ),
               ),
             ),
@@ -4922,7 +5008,6 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
                                           : '开始逐步讲解';
                                       return Semantics(
                                         button: true,
-                                        excludeSemantics: true,
                                         label: autoPlay
                                             ? '暂停逐步板书讲解'
                                             : waiting || isStepPaused || isManualPaused
@@ -4976,12 +5061,16 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
                                                                   color: autoPlay ? chromeAccent : primaryPillFg,
                                                                 ),
                                                                 const SizedBox(width: 4),
-                                                                Text(
-                                                                  ctaLabel,
-                                                                  style: theme.textTheme.labelSmall?.copyWith(
-                                                                    fontSize: narrow ? 11.5 : 12,
-                                                                    color: autoPlay ? chromeAccent : primaryPillFg,
-                                                                    fontWeight: FontWeight.w700,
+                                                                ExcludeSemantics(
+                                                                  child: Text(
+                                                                    ctaLabel,
+                                                                    maxLines: 1,
+                                                                    softWrap: false,
+                                                                    style: theme.textTheme.labelSmall?.copyWith(
+                                                                      fontSize: narrow ? 11.5 : 12,
+                                                                      color: autoPlay ? chromeAccent : primaryPillFg,
+                                                                      fontWeight: FontWeight.w700,
+                                                                    ),
                                                                   ),
                                                                 ),
                                                               ],

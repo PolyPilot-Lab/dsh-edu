@@ -1286,8 +1286,8 @@ void main() {
             expect(find.byKey(const ValueKey('predict-explanation')), findsOneWidget);
 
             // On short viewports (e.g. 520x600 split pane), unlocking predict grows the card
-            // so the scratchpad toggle sits under the bottom floating capsule; pan canvas from its
-            // open right margin (clear of the default left pen case) until toggle is comfortably above it.
+            // so the scratchpad toggle sits under the bottom floating capsule; pan canvas from the
+            // open left margin beside the 56px left pen case until toggle is comfortably above it.
             final scratchToggle = find.byKey(EduBoardScratchpad.toggleKey('s1'));
             for (var p = 0; p < 5 && tester.getCenter(scratchToggle).dy > vp.size.height - 150; p++) {
               await tester.dragFrom(Offset(62, vp.size.height * 0.5), const Offset(0, -140));

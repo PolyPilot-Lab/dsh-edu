@@ -51,6 +51,7 @@ class EduBoardVoiceDock extends ConsumerStatefulWidget {
     this.desktopSessionFactory,
     this.onBoardUpdated,
     this.onActiveChanged,
+    this.onNotice,
     this.playbackSpeed = 1.0,
     this.onPlaybackSpeedChanged,
     this.chalk = false,
@@ -67,6 +68,7 @@ class EduBoardVoiceDock extends ConsumerStatefulWidget {
   final EduBoardDesktopVoiceSessionFactory? desktopSessionFactory;
   final void Function(String rawReply)? onBoardUpdated;
   final ValueChanged<bool>? onActiveChanged;
+  final ValueChanged<String>? onNotice;
   final double playbackSpeed;
   final ValueChanged<double>? onPlaybackSpeedChanged;
   final bool chalk;
@@ -174,6 +176,10 @@ class _EduBoardVoiceDockState extends ConsumerState<EduBoardVoiceDock> {
   }
 
   void _showNotice(String text) {
+    if (widget.onNotice case final onNotice?) {
+      onNotice(text);
+      return;
+    }
     _noticeTimer?.cancel();
     setState(() => _statusNotice = text);
     _noticeTimer = Timer(const Duration(seconds: 4), () {
@@ -607,8 +613,12 @@ class _EduBoardVoiceDockState extends ConsumerState<EduBoardVoiceDock> {
         onTap: _startFullDuplex,
         borderRadius: BorderRadius.circular(12),
         child: Container(
-          height: widget.compact ? 32 : 36,
-          padding: EdgeInsets.symmetric(horizontal: hideLabel ? 8 : 10),
+          width: hideLabel && widget.iconOnlyWhenIdle ? 36 : null,
+          height: widget.iconOnlyWhenIdle ? 36 : (widget.compact ? 32 : 36),
+          alignment: hideLabel && widget.iconOnlyWhenIdle ? Alignment.center : null,
+          padding: hideLabel && widget.iconOnlyWhenIdle
+              ? EdgeInsets.zero
+              : EdgeInsets.symmetric(horizontal: hideLabel ? 8 : 10),
           decoration: BoxDecoration(
             color: bg,
             borderRadius: BorderRadius.circular(12),
