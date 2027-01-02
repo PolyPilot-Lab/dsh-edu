@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:dsh_app/board/edu_board_archive.dart';
+import 'package:dsh_app/board/edu_board_intent.dart';
 import 'package:dsh_app/edu/edu_bookshelf_store.dart';
 import 'package:dsh_app/edu/edu_exam_splitter.dart';
 import 'package:dsh_app/edu/edu_workspace_bridge.dart';
@@ -14,6 +15,70 @@ import 'package:flutter_test/flutter_test.dart';
 
 void main() {
   group('EduMaterialIntakePipeline — analyze, persistToBookshelf, buildIntakePrompt', () {
+    test('missing sources stay out of the complete-stem path and cannot trigger a lecture', () {
+      final intake = EduMaterialIntakePipeline.analyze(
+        fileName: 'geometry.txt',
+        bytes: Uint8List.fromList(utf8.encode('1. 求图中的阴影面积。\n答案：见图。')),
+      );
+      expect(intake.firstQuestion?.missingFigure, isTrue);
+      for (final prompt in [
+        EduMaterialIntakePipeline.buildIntakePrompt(
+          subject: '几何',
+          analyzed: intake,
+          modeName: 'practiceMasked',
+        ),
+        EduMaterialIntakePipeline.buildQuestionPrompt(subject: '几何', question: intake.firstQuestion!),
+        EduMaterialIntakePipeline.buildQuestionPrompt(
+          subject: '几何',
+          question: const EduParsedQuestion(
+            id: 'empty',
+            numberLabel: '2',
+            stem: '  ',
+            sourceFile: 'empty.txt',
+            pageLabel: '第 1 页',
+            topic: '几何',
+            difficulty: 1,
+            answerStatus: EduAnswerStatus.missingSource,
+          ),
+        ),
+      ]) {
+        expect(prompt, contains('补充原题截图'));
+        expect(prompt, isNot(contains('完整题干')));
+        expect(prompt, isNot(contains('提前写入学习账本')));
+        expect(detectEduLearningIntent(prompt).isLearning, isFalse);
+      }
+    });
+
+    test('an unverified reference is distinct from a missing question or a ledger reminder', () {
+      final parsed = EduMaterialIntakePipeline.analyze(
+        fileName: 'practice.txt',
+        bytes: Uint8List.fromList(utf8.encode('1. 求 2+3 的值。')),
+      );
+      final prompt = EduMaterialIntakePipeline.buildQuestionPrompt(subject: '数学', question: parsed.firstQuestion!);
+      expect(prompt, contains('核实前不要判分'));
+      expect(prompt, contains('独立作答'));
+      expect(detectEduLearningIntent(prompt).isLearning, isFalse);
+
+      final reminder = EduMaterialIntakePipeline.buildQuestionPrompt(
+        subject: '数学',
+        sprintMinutes: 15,
+        question: const EduParsedQuestion(
+          id: 'review',
+          ledgerKey: '数学/求导',
+          numberLabel: '3',
+          stem: '闭卷复测：求导（薄弱记录：答案为秘密值）',
+          sourceFile: '学习账本',
+          pageLabel: '第 2 页',
+          topic: '数学',
+          difficulty: 1,
+          answerStatus: EduAnswerStatus.missingSource,
+        ),
+      );
+      expect(reminder, contains('换结构新题'));
+      expect(reminder, isNot(contains('秘密值')));
+      expect(detectEduLearningIntent(reminder).isLearning, isFalse);
+    });
+
     test('analyzes bytes, strips prompt injection, masks answers, persists to bookshelf, and builds zero-leak prompts', () async {
       final tempDir = await Directory.systemTemp.createTemp('edu_bridge_intake_');
       addTearDown(() async {
@@ -132,6 +197,10 @@ D. 1/6
         totalQuestions: 2,
         sprintMinutes: 15,
       );
+      for (final prompt in [qPrompt, practicePrompt]) {
+        expect(prompt, contains('参考答案已遮挡'));
+        expect(detectEduLearningIntent(prompt).isLearning, isFalse);
+      }
       expect(qPrompt, contains('第 1 / 2 题'));
       expect(qPrompt, contains(q1.buildStudentPrompt()));
       expect(qPrompt, contains('严禁调用终端或文件检索工具重读原文件'));
@@ -143,6 +212,8 @@ D. 1/6
       expect(EduMaterialIntakePipeline.formatReviewDuration(120), '2 小时');
       expect(EduMaterialIntakePipeline.formatReviewDuration(360), '6 小时');
       expect(EduMaterialIntakePipeline.formatReviewDuration(1440), '1 天');
+      expect(EduMaterialIntakePipeline.formatReviewDuration(1499), '1 天 59 分钟');
+      expect(EduMaterialIntakePipeline.formatReviewDuration(1501), '1 天 1 小时 1 分钟');
       expect(EduMaterialIntakePipeline.formatReviewDuration(2880), '2 天');
       expect(EduMaterialIntakePipeline.formatReviewDuration(10080), '1 周');
 

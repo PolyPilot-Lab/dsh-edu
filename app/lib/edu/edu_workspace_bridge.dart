@@ -390,7 +390,12 @@ abstract final class EduMaterialIntakePipeline {
     if (minutes >= 1440) {
       final days = minutes ~/ 1440;
       final remHours = (minutes % 1440) ~/ 60;
-      return remHours > 0 ? '$days 天 $remHours 小时' : '$days 天';
+      final remMins = minutes % 60;
+      return [
+        '$days 天',
+        if (remHours > 0) '$remHours 小时',
+        if (remMins > 0) '$remMins 分钟',
+      ].join(' ');
     }
     if (minutes >= 60) {
       final hours = minutes ~/ 60;
@@ -398,6 +403,17 @@ abstract final class EduMaterialIntakePipeline {
       return remMins > 0 ? '$hours 小时 $remMins 分钟' : '$hours 小时';
     }
     return '$minutes 分钟';
+  }
+
+  static String _practiceInstructions(EduParsedQuestion question, {required bool intake}) {
+    if (question.missingFigure || question.studentStem.trim().isEmpty) {
+      return '参考答案已遮挡。题干或配图缺失，请先说明缺口并请我补充原题截图，不要臆测、判分或展示答案。';
+    }
+    final source = intake ? '原卷' : '原文件';
+    final grading = question.hasVerifiedAnswer ? '' : '缺少可靠参考依据，核实前不要判分。';
+    return '参考答案已遮挡。请先让我独立作答或说出第一步思路。'
+        '首轮严禁调用终端或文件检索工具重读$source、翻查参考答案或提前写入学习账本。'
+        '严禁直接剧透答案、完整推导或后续题目。我求助时每次只给 1 条最小提示。$grading';
   }
 
   /// Builds a zero-answer-leak practice prompt for a specific [question] inside
@@ -425,6 +441,11 @@ abstract final class EduMaterialIntakePipeline {
         ..writeln(pacingLine)
         ..writeln('本题白板的 ledgerKey 请原样填写「$key」。');
     }
+    if (question.ledgerKey != null && !question.hasVerifiedAnswer) {
+      // Synthetic ledger reminders can contain a worked answer in the note.
+      buf.write('闭卷复测：请根据该考点出一道换结构新题，不展示答案或提示，等我作答后再核验。');
+      return buf.toString();
+    }
     buf
       ..writeln('来源：${question.sourceFile} · ${question.pageLabel}（第 ${question.numberLabel} 题）')
       ..writeln()
@@ -436,10 +457,7 @@ abstract final class EduMaterialIntakePipeline {
     }
     buf
       ..writeln()
-      ..write(
-        '参考答案已离线遮挡，上方已提供完整题干。请直接首轮回复请我闭卷作答，严禁调用终端或文件检索工具重读原文件、翻查参考答案或提前写入学习账本；'
-        '请先等我作答或说出第一步思路，不要直接剧透答案或完整推导；卡住时每次只给 1 条最小提示。',
-      );
+      ..write(_practiceInstructions(question, intake: false));
     return buf.toString();
   }
 
@@ -482,10 +500,7 @@ abstract final class EduMaterialIntakePipeline {
       }
       buf
         ..writeln()
-        ..write(
-          '要求：上方已提供脱敏后的完整第 1 题题干，请直接首轮回复请我独立作答，严禁调用终端或文件检索工具重读原卷、翻查参考答案或提前写入学习账本；'
-          '请先让我自己作答或说出第一步思路，严禁直接剧透参考答案、完整解析或后续题目；如我求助，每次只给 1 步最小启发提示。',
-        );
+        ..write(_practiceInstructions(first, intake: true));
       return buf.toString();
     }
 
