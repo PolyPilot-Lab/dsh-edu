@@ -81,6 +81,7 @@ Future<EduMicroRetestSummary?> showEduMicroRetestSheet(
   return showModalBottomSheet<EduMicroRetestSummary>(
     context: context,
     isScrollControlled: true,
+    showDragHandle: false,
     useSafeArea: true,
     backgroundColor: Colors.transparent,
     elevation: 0,

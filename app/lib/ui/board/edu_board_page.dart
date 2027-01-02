@@ -3107,6 +3107,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
+      showDragHandle: false,
       useSafeArea: true,
       backgroundColor: Colors.transparent,
       constraints: const BoxConstraints(maxWidth: 640),

@@ -75,6 +75,7 @@ Future<EduFeynmanReport?> showEduFeynmanSheet(
   return showModalBottomSheet<EduFeynmanReport>(
     context: context,
     isScrollControlled: true,
+    showDragHandle: false,
     useSafeArea: true,
     backgroundColor: Colors.transparent,
     elevation: 0,

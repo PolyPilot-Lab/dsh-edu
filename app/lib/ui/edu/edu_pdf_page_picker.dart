@@ -161,6 +161,7 @@ Future<({String name, Uint8List bytes})?> showEduPdfPagePicker(
     return await showModalBottomSheet<({String name, Uint8List bytes})>(
       context: context,
       isScrollControlled: true,
+      showDragHandle: false,
       useSafeArea: true,
       backgroundColor: Colors.transparent,
       elevation: 0,
