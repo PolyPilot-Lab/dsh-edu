@@ -1182,7 +1182,7 @@ void main() {
         sprint.nextQuestion();
         sprint.deferCurrent();
         final summary = container.read(eduSprintControllerProvider)!.summaryMarkdown();
-        expect(summary, contains('高等数学 · 15 分钟冲刺复习单'));
+        expect(summary, contains('高等数学 · 15 分钟考前复习单'));
         expect(summary, contains('受助或有漏'));
         expect(summary, contains('稍后再看'));
         expect(summary, isNot(contains('原函数 x^3')));

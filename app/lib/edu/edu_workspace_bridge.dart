@@ -384,8 +384,42 @@ abstract final class EduMaterialIntakePipeline {
     return '$prompt\n本题白板的 ledgerKey 请原样填写「$key」。';
   }
 
+  /// Formats a positive review duration in minutes into concise Chinese
+  /// (`30 分钟`, `2 小时`, `6 小时`, `1 天`, `2 天`, `1 周`).
+  static String formatReviewDuration(int minutes) {
+    if (minutes <= 0) return '0 分钟';
+    if (minutes >= 10080 && minutes % 10080 == 0) return '${minutes ~/ 10080} 周';
+    if (minutes >= 1440) {
+      final days = minutes ~/ 1440;
+      final remHours = (minutes % 1440) ~/ 60;
+      final remMins = minutes % 60;
+      return [
+        '$days 天',
+        if (remHours > 0) '$remHours 小时',
+        if (remMins > 0) '$remMins 分钟',
+      ].join(' ');
+    }
+    if (minutes >= 60) {
+      final hours = minutes ~/ 60;
+      final remMins = minutes % 60;
+      return remMins > 0 ? '$hours 小时 $remMins 分钟' : '$hours 小时';
+    }
+    return '$minutes 分钟';
+  }
+
+  static String _practiceInstructions(EduParsedQuestion question, {required bool intake}) {
+    if (question.missingFigure || question.studentStem.trim().isEmpty) {
+      return '参考答案已遮挡。题干或配图缺失，请先说明缺口并请我补充原题截图，不要臆测、判分或展示答案。';
+    }
+    final source = intake ? '原卷' : '原文件';
+    final grading = question.hasVerifiedAnswer ? '' : '缺少可靠参考依据，核实前不要判分。';
+    return '参考答案已遮挡。请先让我独立作答或说出第一步思路。'
+        '首轮严禁调用终端或文件检索工具重读$source、翻查参考答案或提前写入学习账本。'
+        '严禁直接剧透答案、完整推导或后续题目。我求助时每次只给 1 条最小提示。$grading';
+  }
+
   /// Builds a zero-answer-leak practice prompt for a specific [question] inside
-  /// a study or sprint session.
+  /// a study or exam-review session.
   static String buildQuestionPrompt({
     required String subject,
     required EduParsedQuestion question,
@@ -399,11 +433,26 @@ abstract final class EduMaterialIntakePipeline {
     if (questionIndex != null && totalQuestions != null && totalQuestions > 0) {
       buf.writeln('进度：第 ${questionIndex + 1} / $totalQuestions 题');
     }
-    if (sprintMinutes != null && sprintMinutes > 0) {
+    final hasSprint = sprintMinutes != null && sprintMinutes > 0;
+    if (hasSprint) {
       final key = eduLedgerKeyForQuestion(subject: effectiveSubject, question: question);
+      final durationText = formatReviewDuration(sprintMinutes);
+      final pacingLine = sprintMinutes >= 1440
+          ? '节奏：考前复习周期 $durationText（分阶段闭卷练习，无需连续作答）'
+          : '节奏：考前复习时长 $durationText（逐题闭卷练习）';
       buf
-        ..writeln('冲刺时间盒：$sprintMinutes 分钟（保持冷静节奏，一题一练）')
+        ..writeln(pacingLine)
         ..writeln('本题白板的 ledgerKey 请原样填写「$key」。');
+    }
+    final ledgerKey = _trimOrNull(question.ledgerKey);
+    if (ledgerKey != null && !question.hasVerifiedAnswer) {
+      // Synthetic ledger reminders can carry a worked answer in the note;
+      // keep the topic and board key explicit without echoing stem text.
+      if (!hasSprint) {
+        buf.writeln('本题白板的 ledgerKey 请原样填写「$ledgerKey」。');
+      }
+      buf.write('闭卷复测：请围绕考点「$ledgerKey」出一道换结构新题，不展示答案或提示，等我作答后再核验。');
+      return buf.toString();
     }
     buf
       ..writeln('来源：${question.sourceFile} · ${question.pageLabel}（第 ${question.numberLabel} 题）')
@@ -416,7 +465,7 @@ abstract final class EduMaterialIntakePipeline {
     }
     buf
       ..writeln()
-      ..write('参考答案已遮挡。请先等我作答或说出第一步思路，不要直接剧透答案或完整推导；卡住时每次只给 1 条最小提示。');
+      ..write(_practiceInstructions(question, intake: false));
     return buf.toString();
   }
 
@@ -439,7 +488,12 @@ abstract final class EduMaterialIntakePipeline {
       );
     }
     if (sprintMinutes != null) {
-      buf.writeln('时间盒：本次开启 $sprintMinutes 分钟考前冲刺，按一题一节奏推进。');
+      final durationText = formatReviewDuration(sprintMinutes);
+      buf.writeln(
+        sprintMinutes >= 1440
+            ? '节奏：考前复习周期 $durationText，分阶段逐题闭卷练习。'
+            : '节奏：考前复习时长 $durationText，逐题闭卷练习。',
+      );
     }
 
     if (first != null) {
@@ -454,7 +508,7 @@ abstract final class EduMaterialIntakePipeline {
       }
       buf
         ..writeln()
-        ..write('要求：请先让我自己作答或说出第一步思路，严禁直接剧透参考答案、完整解析或后续题目；如我求助，每次只给 1 步最小启发提示。');
+        ..write(_practiceInstructions(first, intake: true));
       return buf.toString();
     }
 
@@ -499,7 +553,7 @@ abstract final class EduMaterialIntakePipeline {
       );
     }
     if (sprintMinutes != null) {
-      buf.writeln('节奏：控制在 $sprintMinutes 分钟冲刺时间盒内，精炼分步讲解。');
+      buf.writeln('节奏：结合 ${formatReviewDuration(sprintMinutes)} 考前复习安排，精炼分步讲解。');
     }
 
     if (first != null) {
@@ -782,6 +836,9 @@ final class EduActiveSprint {
     final nextIdx = currentIndex + 1;
     if (nextIdx < 0 || nextIdx >= queue.length) return null;
     final next = queue[nextIdx];
+    if (_trimOrNull(next.ledgerKey) case final key? when !next.hasVerifiedAnswer) {
+      return '第 ${next.numberLabel} 题 · 换结构新题：$key';
+    }
     final singleLine = _clipSingleLine(next.studentStem, 56);
     if (singleLine.isEmpty) return '第 ${next.numberLabel} 题';
     return '第 ${next.numberLabel} 题 · $singleLine';
@@ -830,10 +887,11 @@ final class EduActiveSprint {
     final deferred = deferredQuestions;
     final notReached = notReachedQuestions;
 
+    final durationTitle = EduMaterialIntakePipeline.formatReviewDuration(totalMinutes);
     final buf = StringBuffer()
-      ..writeln('## $subject · $totalMinutes 分钟冲刺复习单')
+      ..writeln('## $subject · $durationTitle考前复习单')
       ..writeln()
-      ..writeln('- 用时：${_formatDuration(elapsedSec)}（剩余 ${_formatDuration(remSec)}）')
+      ..writeln('- 用时：${_formatDuration(elapsedSec, roundUp: false)}（剩余 ${_formatDuration(remSec, roundUp: true)}）')
       ..writeln('- 独立过：${passed.length} / ${queue.length} 题')
       ..writeln(
         '- 待跟进：受助或有漏 ${assisted.length} 题 · 稍后再看 ${deferred.length} 题 · 未及作答 ${notReached.length} 题',
@@ -842,7 +900,7 @@ final class EduActiveSprint {
     if (queue.isEmpty) {
       buf
         ..writeln()
-        ..write('本次冲刺队列为空，导入试卷或粘贴题目后即可开始。');
+        ..write('本次复习队列为空，导入试卷或粘贴题目后即可开始。');
       return buf.toString();
     }
 
@@ -938,12 +996,20 @@ final class EduActiveSprint {
       'remainingSeconds: $remainingSeconds, index: $currentIndex/${queue.length}, paused: $paused)';
 
   static String _formatSummaryQuestionLine(EduParsedQuestion q) {
+    if (_trimOrNull(q.ledgerKey) case final key? when !q.hasVerifiedAnswer) {
+      return '- 第 ${q.numberLabel} 题（学习账本 · 待独立过）：闭卷复测 · $key';
+    }
     final stemPreview = _clipSingleLine(q.studentStem, 72);
     return '- 第 ${q.numberLabel} 题（${q.sourceFile} · ${q.pageLabel}）：$stemPreview';
   }
 
-  static String _formatDuration(int totalSeconds) {
+  static String _formatDuration(int totalSeconds, {required bool roundUp}) {
     final clamped = totalSeconds < 0 ? 0 : totalSeconds;
+    if (clamped >= 86400) {
+      // Floor elapsed minutes and ceil remaining minutes so their sum never exceeds totalMinutes.
+      final minutes = roundUp ? (clamped + 59) ~/ 60 : clamped ~/ 60;
+      return EduMaterialIntakePipeline.formatReviewDuration(minutes);
+    }
     final hours = clamped ~/ 3600;
     final minutes = (clamped % 3600) ~/ 60;
     final seconds = clamped % 60;
@@ -1037,7 +1103,7 @@ class EduSprintController extends Notifier<EduActiveSprint?> {
         passed.add(q.id);
       }
     }
-    final effectiveMinutes = minutes < 1 ? 15 : minutes;
+    final effectiveMinutes = minutes < 1 ? 30 : minutes;
     final planned = planExamSprint(
       questions: allQuestions,
       minutes: effectiveMinutes,
@@ -1051,7 +1117,7 @@ class EduSprintController extends Notifier<EduActiveSprint?> {
     final cleanSubject = normalizeEduSubjectDisplayName(subject);
 
     state = EduActiveSprint(
-      subject: cleanSubject.isEmpty ? '考前冲刺' : cleanSubject,
+      subject: cleanSubject.isEmpty ? '考前复习' : cleanSubject,
       totalMinutes: effectiveMinutes,
       remainingSeconds: effectiveMinutes * 60,
       queue: List<EduParsedQuestion>.unmodifiable(queue),
@@ -1167,7 +1233,7 @@ String eduLedgerKeyForQuestion({
 }) {
   final cleanSubject = normalizeEduSubjectDisplayName(subject);
   final effectiveSubject = cleanSubject.isEmpty ? '未分科' : cleanSubject;
-  if (question.ledgerKey case final key?) return key;
+  if (_trimOrNull(question.ledgerKey) case final key?) return key;
   final source = question.sourceFile.trim().isEmpty ? '练习' : question.sourceFile.trim();
   final suffix = question.ledgerTag == null ? '' : '·${question.ledgerTag}';
   return '$effectiveSubject/$source·第${question.numberLabel}题$suffix';
