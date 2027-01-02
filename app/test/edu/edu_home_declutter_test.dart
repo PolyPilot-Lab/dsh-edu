@@ -42,6 +42,9 @@ class _FixedBookshelfNotifier extends EduBookshelfNotifier {
 
   @override
   EduBookshelfState build() => initial;
+
+  @override
+  Future<void> setActiveSubject(String? subjectId) async => state = state.copyWith(activeSubjectId: subjectId);
 }
 
 void main() {
@@ -104,6 +107,21 @@ void main() {
   });
 
   group('ChatHeader hideIdleStatus', () {
+    testWidgets('a completed turn keeps its live announcement even on a healthy host', (tester) async {
+      await tester.pumpWidget(testApp(
+        const Scaffold(
+          body: ChatHeader(
+            title: '代数',
+            status: HeaderStatus(StatusTone.ok, '学伴在线', spoken: '讲解已结束'),
+            hideIdleStatus: true,
+          ),
+        ),
+        overrides: ChatHarness().overrides,
+      ));
+      await pumpFrames(tester);
+      expect(find.bySemanticsLabel('讲解已结束'), findsOneWidget);
+    });
+
     testWidgets('omits idle ok status line when hideIdleStatus is true, shows warn/session status', (tester) async {
       final harness = ChatHarness();
       await tester.pumpWidget(
@@ -150,6 +168,25 @@ void main() {
   });
 
   group('HomeShell EDU Home Desk declutter', () {
+    testWidgets('a 320dp desk without a board card keeps the header board action', (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(320, 720);
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(testApp(
+        const HomeShell(),
+        overrides: [
+          ...ChatHarness().overrides,
+          eduEditionProvider.overrideWithValue(true),
+          workspacesProvider.overrideWith(_FakeWorkspaces.new),
+          layoutPrefsProvider.overrideWith(() => _FixedLayoutPrefs(initialSidebarOpen: false)),
+        ],
+      ));
+      await pumpFrames(tester, 8);
+      expect(find.byType(EduStudyDesk), findsOneWidget);
+      expect(find.byKey(EduStudyDesk.compactBoardCardKey), findsNothing);
+      expect(find.byKey(const ValueKey('chat-edu-board')).hitTestable(), findsOneWidget);
+    });
+
     testWidgets(
       'hides duplicate board header button, subject shelf & intake card when sidebar is open, restores them when collapsed or in session',
       (tester) async {
@@ -205,6 +242,11 @@ void main() {
         expect(find.text('学伴在线'), findsNothing);
         expect(find.byKey(EduStudyDesk.importCardKey), findsNothing);
         expect(find.text('科目书架'), findsNothing);
+        final other = find.byKey(const ValueKey('edu-subject-header-subj-la'));
+        await tester.ensureVisible(other);
+        await tester.tap(other);
+        await pumpFrames(tester);
+        expect(container.read(eduBookshelfProvider).activeSubjectId, 'subj-la');
 
         // Collapsing sidebar restores horizontal subject shelf & intake card on Home Desk.
         await container.read(layoutPrefsProvider.notifier).setSidebarOpen(false);

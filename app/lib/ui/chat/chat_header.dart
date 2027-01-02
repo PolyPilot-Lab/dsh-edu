@@ -537,6 +537,7 @@ class _ChatHeaderState extends ConsumerState<ChatHeader> {
 
   bool get _showsStatusLine =>
       !widget.hideIdleStatus ||
+      widget.status.spoken != null ||
       widget.status.tone != StatusTone.ok ||
       widget.sessionStatus != null ||
       widget.detail != null;

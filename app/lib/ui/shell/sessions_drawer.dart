@@ -84,7 +84,7 @@ import '../theme/theme.dart';
 import '../workspace/text_prompt.dart';
 import '../workspace/workspace_switcher.dart';
 import '../workspace/workspaces_page.dart';
-import 'adaptive/adaptive_layout.dart' show WindowClass;
+import 'adaptive/adaptive_layout.dart' show LeftPane, WindowClass;
 import 'adaptive/adaptive_scaffold.dart' show AdaptiveChrome;
 import 'account_notice_card.dart';
 import 'auto_resume_banner.dart';
@@ -1574,6 +1574,19 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
 
   Future<void> _addSubject() => _openMaterialIntake(intent: EduIntakeIntent.createSubject);
 
+  Future<void> _selectDeskSubject(String id) async {
+    if (ref.read(currentSessionProvider) != null || AdaptiveChrome.layoutOf(context)?.left != LeftPane.sidebar) return;
+    final shelf = ref.read(eduBookshelfProvider);
+    if (shelf.bookById(id) == null) return;
+    try {
+      await ref.read(eduBookshelfProvider.notifier).setActiveSubject(id);
+    } catch (_) {
+      if (mounted && ref.read(currentSessionProvider) == null && identical(shelf, ref.read(eduBookshelfProvider))) {
+        ScaffoldMessenger.maybeOf(context)?.showSnackBar(const SnackBar(content: Text('科目切换失败，请重试')));
+      }
+    }
+  }
+
   Future<void> _openMaterialIntake({required EduIntakeIntent intent}) async {
     final origin = ComposeOrigin.capture(ref);
     bool current() => mounted && origin.isCurrent(ref);
@@ -2301,6 +2314,7 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
       initialExpandedSubjectIds: initialExpanded,
       focusedSubjectId: focusedSubject?.subjectId,
       focusedSubjectSeq: focusedSubject?.seq ?? 0,
+      onExpandSubject: (id) => unawaited(_selectDeskSubject(id)),
       chatsFallback: chatsFallback,
       onImportMaterial: () => unawaited(_importMaterial()),
       onBatchImport: () => unawaited(_batchImportFromTopBar()),

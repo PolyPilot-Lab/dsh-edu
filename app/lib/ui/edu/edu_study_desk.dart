@@ -252,6 +252,7 @@ class EduStudyDesk extends StatelessWidget {
 
   static const double _maxDeskWidth = 880.0;
   static const double _railBreakpoint = 340.0;
+  static bool hasBoardCard(double width) => width >= _railBreakpoint;
   static const double _tabletBreakpoint = 600.0;
   static const double _diptychBreakpoint = 740.0;
 
@@ -324,7 +325,7 @@ class EduStudyDesk extends StatelessWidget {
         final availableWidth = constraints.maxWidth.isFinite
             ? constraints.maxWidth
             : MediaQuery.sizeOf(context).width;
-        final isRail = compactRail || availableWidth < _railBreakpoint;
+        final isRail = compactRail || !hasBoardCard(availableWidth);
         final isPhone = !isRail && availableWidth < _tabletBreakpoint;
         final isDiptych = !isRail && !isPhone && availableWidth >= _diptychBreakpoint;
 
