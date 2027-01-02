@@ -1,0 +1,714 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:dsh_app/edu/edu_bookshelf_model.dart';
+import 'package:dsh_app/edu/edu_bookshelf_store.dart';
+import 'package:dsh_app/edu/edu_fsrs_scheduler.dart';
+import 'package:dsh_app/edu/edu_fsrs_store.dart';
+import 'package:dsh_app/state/edu_fsrs_state.dart';
+import 'package:dsh_app/state/edu_host_scope.dart';
+import 'package:dsh_app/state/study_ledger_state.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+class _ControlledFsrsStore extends EduFsrsStore {
+  _ControlledFsrsStore({required super.rootDir});
+
+  final Map<String, Completer<EduFsrsStoreSnapshot>> pendingLoads = {};
+  bool failNextUpdate = false;
+  int loadCalls = 0;
+  int updateCalls = 0;
+
+  @override
+  Future<EduFsrsStoreSnapshot> load(String hostScope) async {
+    loadCalls++;
+    final gate = pendingLoads.remove(hostScope);
+    if (gate != null) {
+      return gate.future;
+    }
+    return super.load(hostScope);
+  }
+
+  @override
+  Future<({EduFsrsStoreSnapshot snapshot, int revision})> update(
+    String hostScope,
+    EduFsrsStoreSnapshot Function(EduFsrsStoreSnapshot current) transform,
+  ) async {
+    updateCalls++;
+    if (failNextUpdate) {
+      failNextUpdate = false;
+      throw const FileSystemException('simulated disk write failure');
+    }
+    return super.update(hostScope, transform);
+  }
+}
+
+class _TestHostScopeNotifier extends Notifier<String> {
+  _TestHostScopeNotifier(this._initial);
+  final String _initial;
+
+  @override
+  String build() => _initial;
+
+  void switchTo(String next) => state = next;
+}
+
+void main() {
+  final baseTime = DateTime.utc(2027, 1, 10, 9, 0);
+
+  group('EduFsrsRecord JSON & repeat-slip / anti-self-deception invariants', () {
+    test('JSON round-trip preserves all fields and degrades gracefully on malformed input', () {
+      final record = EduFsrsRecord(
+        key: '高数/中值定理-1',
+        subject: '高等数学',
+        title: '中值定理-1',
+        stability: 4.25,
+        difficulty: 6.4,
+        reps: 3,
+        lapses: 2,
+        lastReviewedAt: baseTime,
+        lastRating: EduFsrsRating.hard,
+        mistakeCounts: const {'domain_or_boundary': 2, 'feynman_gap': 1},
+        recentWrongs: 2,
+        settledFreshQuestionIds: const ['v1', '高数/中值定理-1', 'v1', '  '],
+        repeatSlipEscalated: true,
+        sourceKind: EduFsrsSourceKind.feynman,
+        everAssisted: true,
+        lastReviewWasAssisted: false,
+        independentPassCount: 1,
+      );
+
+      // Sanitizes same-key, blank, and duplicate fresh IDs.
+      expect(record.settledFreshQuestionIds, const ['v1']);
+      expect(record.remainingFreshVariantsToClear, 1);
+      expect(record.totalMistakes, 3);
+
+      final snapshot = EduFsrsStoreSnapshot(records: {record.key: record});
+      final roundTrip = EduFsrsStoreSnapshot.parse(snapshot.toJsonString());
+      expect(roundTrip, snapshot);
+      expect(roundTrip.recordByKey(record.key), record);
+
+      expect(EduFsrsStoreSnapshot.parse(null), EduFsrsStoreSnapshot.empty);
+      expect(EduFsrsStoreSnapshot.parse(''), EduFsrsStoreSnapshot.empty);
+      expect(EduFsrsStoreSnapshot.parse('{corrupt'), EduFsrsStoreSnapshot.empty);
+      expect(EduFsrsStoreSnapshot.fromJson({'v': 99, 'records': []}), EduFsrsStoreSnapshot.empty);
+
+      // Valid v:1 envelope keeps valid rows and drops damaged rows.
+      final partial = EduFsrsStoreSnapshot.fromJson({
+        'v': 1,
+        'records': [
+          {'key': '', 'subject': 'x', 'title': 't', 'stability': 1, 'difficulty': 5},
+          {'key': 'bad/neg', 'subject': 'x', 'title': 't', 'stability': -2, 'difficulty': 5},
+          record.toJson(),
+        ],
+      });
+      expect(partial.length, 1);
+      expect(partial.recordByKey(record.key), record);
+    });
+
+    test('repeat-slip escalates at recentWrongs >= 2 and clears only after 2 distinct fresh variants independently', () {
+      var rec = EduFsrsRecord.initial(
+        key: '线代/特征值对角化',
+        subject: '线性代数',
+        title: '特征值对角化',
+      );
+
+      // 1st wrong: not escalated yet.
+      final r1 = rec.applyReview(
+        rating: EduFsrsRating.again,
+        now: baseTime,
+        sourceKind: EduFsrsSourceKind.closedBook,
+        mistakeTag: 'concept_confusion',
+      );
+      rec = r1.record;
+      expect(rec.recentWrongs, 1);
+      expect(rec.repeatSlipEscalated, isFalse);
+      expect(r1.triggeredEscalation, isFalse);
+      expect(rec.mistakeCounts['concept_confusion'], 1);
+
+      // 2nd wrong: escalates!
+      final r2 = rec.applyReview(
+        rating: EduFsrsRating.again,
+        now: baseTime.add(const Duration(days: 1)),
+        sourceKind: EduFsrsSourceKind.mockExam,
+        mistakeTag: 'concept_confusion',
+      );
+      rec = r2.record;
+      expect(rec.recentWrongs, 2);
+      expect(rec.repeatSlipEscalated, isTrue);
+      expect(r2.triggeredEscalation, isTrue);
+      expect(rec.remainingFreshVariantsToClear, 2);
+      expect(rec.isCurrentlyIndependentPass, isFalse);
+
+      // Re-passing the SAME original problem (null or key itself) cannot clear escalation.
+      final sameOrigNull = rec.applyReview(
+        rating: EduFsrsRating.easy,
+        now: baseTime.add(const Duration(days: 2)),
+      );
+      rec = sameOrigNull.record;
+      expect(rec.repeatSlipEscalated, isTrue);
+      expect(rec.settledFreshQuestionIds, isEmpty);
+
+      final sameOrigKey = rec.applyReview(
+        rating: EduFsrsRating.easy,
+        now: baseTime.add(const Duration(days: 3)),
+        freshQuestionId: rec.key,
+      );
+      rec = sameOrigKey.record;
+      expect(rec.repeatSlipEscalated, isTrue);
+      expect(rec.settledFreshQuestionIds, isEmpty);
+
+      // 1st distinct fresh variant passed independently.
+      final fresh1 = rec.applyReview(
+        rating: EduFsrsRating.good,
+        now: baseTime.add(const Duration(days: 4)),
+        freshQuestionId: '线代/特征值变式-A',
+      );
+      rec = fresh1.record;
+      expect(rec.repeatSlipEscalated, isTrue);
+      expect(rec.settledFreshQuestionIds, const ['线代/特征值变式-A']);
+      expect(rec.remainingFreshVariantsToClear, 1);
+
+      // Re-passing the SAME fresh variant 'A' does NOT count twice!
+      final fresh1Dup = rec.applyReview(
+        rating: EduFsrsRating.easy,
+        now: baseTime.add(const Duration(days: 5)),
+        freshQuestionId: '线代/特征值变式-A',
+      );
+      rec = fresh1Dup.record;
+      expect(rec.repeatSlipEscalated, isTrue);
+      expect(rec.settledFreshQuestionIds, const ['线代/特征值变式-A']);
+
+      // A lapse breaks the consecutive fresh-variant streak!
+      final relapse = rec.applyReview(
+        rating: EduFsrsRating.again,
+        now: baseTime.add(const Duration(days: 6)),
+        freshQuestionId: '线代/特征值变式-B',
+      );
+      rec = relapse.record;
+      expect(rec.repeatSlipEscalated, isTrue);
+      expect(rec.settledFreshQuestionIds, isEmpty);
+      expect(rec.recentWrongs, 3);
+
+      // Now pass 2 consecutive distinct fresh variants independently -> clears escalation!
+      rec = rec
+          .applyReview(
+            rating: EduFsrsRating.good,
+            now: baseTime.add(const Duration(days: 7)),
+            freshQuestionId: '线代/特征值变式-C',
+          )
+          .record;
+      expect(rec.repeatSlipEscalated, isTrue);
+      expect(rec.settledFreshQuestionIds, const ['线代/特征值变式-C']);
+
+      final cleared = rec.applyReview(
+        rating: EduFsrsRating.good,
+        now: baseTime.add(const Duration(days: 8)),
+        freshQuestionId: '线代/特征值变式-D',
+      );
+      rec = cleared.record;
+      expect(cleared.clearedEscalation, isTrue);
+      expect(rec.repeatSlipEscalated, isFalse);
+      expect(rec.recentWrongs, 0);
+      expect(rec.settledFreshQuestionIds, const ['线代/特征值变式-C', '线代/特征值变式-D']);
+      expect(rec.isCurrentlyIndependentPass, isTrue);
+    });
+
+    test('anti-self-deception: assisted/peeked reviews cap rating at hard and never earn fresh-variant credit', () {
+      var rec = EduFsrsRecord.initial(
+        key: '高数/分部积分',
+        subject: '高等数学',
+        title: '分部积分',
+      );
+
+      // Assisted review claiming easy -> capped at hard, zero independent pass.
+      final assistedEasy = rec.applyReview(
+        rating: EduFsrsRating.easy,
+        now: baseTime,
+        assisted: true,
+        freshQuestionId: '高数/分部积分-v1',
+      );
+      expect(assistedEasy.effectiveRating, EduFsrsRating.hard);
+      expect(assistedEasy.ratingWasCapped, isTrue);
+      expect(assistedEasy.record.lastRating, EduFsrsRating.hard);
+      expect(assistedEasy.record.everAssisted, isTrue);
+      expect(assistedEasy.record.lastReviewWasAssisted, isTrue);
+      expect(assistedEasy.record.independentPassCount, 0);
+      expect(assistedEasy.record.isCurrentlyIndependentPass, isFalse);
+      expect(assistedEasy.record.isViewedOrAssistedOnly, isTrue);
+
+      // Escalate with 2 wrongs, pass 1 fresh variant cleanly, then attempt 2nd variant while peeking.
+      rec = assistedEasy.record
+          .applyReview(rating: EduFsrsRating.again, now: baseTime.add(const Duration(days: 1)))
+          .record
+          .applyReview(rating: EduFsrsRating.again, now: baseTime.add(const Duration(days: 2)))
+          .record;
+      expect(rec.repeatSlipEscalated, isTrue);
+
+      rec = rec
+          .applyReview(
+            rating: EduFsrsRating.good,
+            now: baseTime.add(const Duration(days: 3)),
+            freshQuestionId: '高数/分部积分-v1',
+          )
+          .record;
+      expect(rec.settledFreshQuestionIds, const ['高数/分部积分-v1']);
+
+      final peekedPass = rec.applyReview(
+        rating: EduFsrsRating.good,
+        now: baseTime.add(const Duration(days: 4)),
+        peeked: true,
+        freshQuestionId: '高数/分部积分-v2',
+      );
+      expect(peekedPass.effectiveRating, EduFsrsRating.hard);
+      expect(peekedPass.ratingWasCapped, isTrue);
+      expect(peekedPass.record.repeatSlipEscalated, isTrue);
+      expect(peekedPass.record.settledFreshQuestionIds, const ['高数/分部积分-v1']);
+      expect(peekedPass.record.isCurrentlyIndependentPass, isFalse);
+
+      // Assisted + again stays again (never upgraded to hard).
+      final assistedAgain = peekedPass.record.applyReview(
+        rating: EduFsrsRating.again,
+        now: baseTime.add(const Duration(days: 5)),
+        assisted: true,
+      );
+      expect(assistedAgain.effectiveRating, EduFsrsRating.again);
+      expect(assistedAgain.ratingWasCapped, isFalse);
+    });
+  });
+
+  group('EduFsrsStore disk atomicity, queue serialization & host isolation', () {
+    late Directory tempDir;
+
+    setUp(() {
+      tempDir = Directory.systemTemp.createTempSync('edu_fsrs_store_test_');
+    });
+
+    tearDown(() {
+      if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
+    });
+
+    test('atomic write leaves no temp files, persists across store instances, and isolates host scopes', () async {
+      final store1 = EduFsrsStore(rootDir: () async => tempDir);
+      final recA = EduFsrsRecord.initial(key: '高数/极限-1', subject: '高等数学', title: '极限-1')
+          .applyReview(rating: EduFsrsRating.good, now: baseTime)
+          .record;
+      final recB = EduFsrsRecord.initial(key: '物理/动量-1', subject: '大学物理', title: '动量-1')
+          .applyReview(rating: EduFsrsRating.hard, now: baseTime)
+          .record;
+
+      const scopeA = 'local:default';
+      const scopeB = 'ssh://../tricky/scope 大学主机';
+
+      await store1.save(scopeA, EduFsrsStoreSnapshot(records: {recA.key: recA}));
+      await store1.save(scopeB, EduFsrsStoreSnapshot(records: {recB.key: recB}));
+
+      // Verify zero stray .tmp.* files anywhere under tempDir.
+      final allFiles = tempDir.listSync(recursive: true).whereType<File>().toList();
+      expect(allFiles.where((f) => f.path.contains('.tmp.')), isEmpty);
+      expect(allFiles, hasLength(2));
+
+      // Fresh store instance reloads exact isolated data.
+      final store2 = EduFsrsStore(rootDir: () async => tempDir);
+      final loadedA = await store2.load(scopeA);
+      final loadedB = await store2.load(scopeB);
+      expect(loadedA.records.keys, const ['高数/极限-1']);
+      expect(loadedA.recordByKey('高数/极限-1'), recA);
+      expect(loadedB.records.keys, const ['物理/动量-1']);
+      expect(loadedB.recordByKey('物理/动量-1'), recB);
+
+      // Clearing scopeA leaves scopeB untouched.
+      await store2.clear(scopeA);
+      expect((await store2.load(scopeA)).isEmpty, isTrue);
+      expect((await store2.load(scopeB)).recordByKey('物理/动量-1'), recB);
+    });
+
+    test('concurrent updates serialize through EduPersistenceQueue without lost writes', () async {
+      final storeA = EduFsrsStore(rootDir: () async => tempDir);
+      final storeB = EduFsrsStore(rootDir: () async => tempDir);
+      const scope = 'host-concurrent';
+
+      await Future.wait([
+        for (var i = 0; i < 20; i++)
+          (i.isEven ? storeA : storeB).update(scope, (current) {
+            final rec = EduFsrsRecord.initial(
+              key: '高数/题$i',
+              subject: '高等数学',
+              title: '题$i',
+            ).applyReview(rating: EduFsrsRating.good, now: baseTime.add(Duration(minutes: i))).record;
+            return current.upsert(rec);
+          }),
+      ]);
+
+      final finalSnapshot = await storeA.load(scope);
+      expect(finalSnapshot.length, 20);
+      for (var i = 0; i < 20; i++) {
+        expect(finalSnapshot.recordByKey('高数/题$i'), isNotNull);
+      }
+    });
+  });
+
+  group('Exam-date parsing & pre-exam interval compression', () {
+    test('calendarDaysUntilExam & parseEduExamDateInstantUtc handle today, future, past, and invalid dates', () {
+      final midday = DateTime.utc(2027, 1, 10, 15, 30);
+      expect(calendarDaysUntilExam('2027-01-10', midday), 0);
+      expect(calendarDaysUntilExam('2027-01-13', midday), 3);
+      expect(calendarDaysUntilExam('2027-01-08', midday), -2);
+      expect(calendarDaysUntilExam('2027-02-30', midday), isNull);
+      expect(calendarDaysUntilExam('not-a-date', midday), isNull);
+
+      // Same-day exam is NOT treated as past even at 15:30.
+      final todayInstant = parseEduExamDateInstantUtc('2027-01-10', now: midday);
+      expect(todayInstant, midday);
+
+      // 3 days out gives exact 3-day horizon from now.
+      final threeDaysInstant = parseEduExamDateInstantUtc('2027-01-13', now: midday);
+      expect(threeDaysInstant, midday.add(const Duration(days: 3)));
+    });
+
+    test('recommendedReviewBeforeExam compresses review when R(t_exam) falls below desiredRetention', () {
+      final card = EduFsrsCardState(
+        key: '高数/泰勒展开',
+        subject: '高等数学',
+        title: '泰勒展开',
+        stabilityDays: 3.0,
+        difficulty: 5.0,
+        reps: 2,
+        lastReviewedAt: baseTime,
+        lastRating: EduFsrsRating.good,
+      );
+
+      // Normal due at R=0.9 is baseTime + 3d.
+      // Exam is 4 days away -> R(t_exam) < 0.90 -> compressed to <= halfway (baseTime + 2d).
+      final examIn4Days = baseTime.add(const Duration(days: 4));
+      final compressed = recommendedReviewBeforeExam(card, now: baseTime, examDate: examIn4Days);
+      expect(compressed, isNotNull);
+      expect(compressed!.isBefore(card.nextDueAt()!), isTrue);
+      expect(compressed, baseTime.add(const Duration(days: 2)));
+
+      // Exam is 2 days away -> R(2d, S=3d) > 0.90 -> no compression needed.
+      final examIn2Days = baseTime.add(const Duration(days: 2));
+      final uncompressed = recommendedReviewBeforeExam(card, now: baseTime, examDate: examIn2Days);
+      expect(uncompressed, card.nextDueAt());
+    });
+  });
+
+  group('eduFsrsStateProvider integration, race safety & multi-subject readiness', () {
+    late Directory tempDir;
+
+    setUp(() {
+      tempDir = Directory.systemTemp.createTempSync('edu_fsrs_state_test_');
+    });
+
+    tearDown(() {
+      if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
+    });
+
+    test('stale async load never clobbers newer mutation or switched host scope', () async {
+      final fsrsDir = Directory('${tempDir.path}/fsrs');
+      final shelfDir = Directory('${tempDir.path}/shelf');
+      final store = _ControlledFsrsStore(rootDir: () async => fsrsDir);
+      final staleLoadGate = Completer<EduFsrsStoreSnapshot>();
+      store.pendingLoads['scope-A'] = staleLoadGate;
+
+      final scopeProvider = NotifierProvider<_TestHostScopeNotifier, String>(
+        () => _TestHostScopeNotifier('scope-A'),
+      );
+
+      final container = ProviderContainer(
+        overrides: [
+          eduHostScopeProvider.overrideWith((ref) => ref.watch(scopeProvider)),
+          eduFsrsStoreProvider.overrideWithValue(store),
+          eduFsrsClockProvider.overrideWithValue(() => baseTime),
+          eduBookshelfRepoProvider.overrideWithValue(EduBookshelfRepository(rootDir: () async => shelfDir)),
+          studyLedgerProvider.overrideWith((ref) async => StudyLedger.empty),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      // Keep provider alive and trigger initial load (currently paused on staleLoadGate).
+      final sub = container.listen(eduFsrsStateProvider, (_, _) {});
+      addTearDown(sub.close);
+      expect(container.read(eduFsrsStateProvider).loaded, isFalse);
+
+      // Perform a newer mutation BEFORE the initial disk load resolves.
+      await container.read(eduFsrsStateProvider.notifier).recordReview(
+            key: '高数/新复测题',
+            subject: '高等数学',
+            title: '新复测题',
+            rating: EduFsrsRating.good,
+          );
+      expect(container.read(eduFsrsStateProvider).recordByKey('高数/新复测题'), isNotNull);
+
+      // Now resolve the stale load with an outdated record -> MUST be dropped!
+      final staleRecord = EduFsrsRecord.initial(key: '高数/旧缓存题', subject: '高等数学', title: '旧缓存题');
+      staleLoadGate.complete(EduFsrsStoreSnapshot(records: {staleRecord.key: staleRecord}));
+      await Future<void>.delayed(Duration.zero);
+
+      final afterStale = container.read(eduFsrsStateProvider);
+      expect(afterStale.recordByKey('高数/新复测题'), isNotNull);
+      expect(afterStale.recordByKey('高数/旧缓存题'), isNull);
+
+      // Host scope switch isolation: pause scope-B load, switch to scope-C, resolve scope-B late.
+      final scopeBGate = Completer<EduFsrsStoreSnapshot>();
+      store.pendingLoads['scope-B'] = scopeBGate;
+      container.read(scopeProvider.notifier).switchTo('scope-B');
+      expect(container.read(eduFsrsStateProvider).hostScope, 'scope-B');
+      expect(container.read(eduFsrsStateProvider).records, isEmpty);
+
+      container.read(scopeProvider.notifier).switchTo('scope-C');
+      expect(container.read(eduFsrsStateProvider).hostScope, 'scope-C');
+
+      scopeBGate.complete(EduFsrsStoreSnapshot(records: {staleRecord.key: staleRecord}));
+      await Future<void>.delayed(Duration.zero);
+      expect(container.read(eduFsrsStateProvider).hostScope, 'scope-C');
+      expect(container.read(eduFsrsStateProvider).records, isEmpty);
+    });
+
+    test('concurrent mutation where second write fails preserves first durable write', () async {
+      final fsrsDir = Directory('${tempDir.path}/fsrs');
+      final shelfDir = Directory('${tempDir.path}/shelf');
+      final store = _ControlledFsrsStore(rootDir: () async => fsrsDir);
+
+      final container = ProviderContainer(
+        overrides: [
+          eduHostScopeProvider.overrideWithValue('scope-fail'),
+          eduFsrsStoreProvider.overrideWithValue(store),
+          eduFsrsClockProvider.overrideWithValue(() => baseTime),
+          eduBookshelfRepoProvider.overrideWithValue(EduBookshelfRepository(rootDir: () async => shelfDir)),
+          studyLedgerProvider.overrideWith((ref) async => StudyLedger.empty),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      final sub = container.listen(eduFsrsStateProvider, (_, _) {});
+      addTearDown(sub.close);
+      final notifier = container.read(eduFsrsStateProvider.notifier);
+      await notifier.ready;
+
+      await notifier.recordReview(
+        key: '高数/稳固题',
+        subject: '高等数学',
+        title: '稳固题',
+        rating: EduFsrsRating.good,
+      );
+      store.failNextUpdate = true;
+
+      await expectLater(
+        notifier.recordReview(
+          key: '高数/失败写入题',
+          subject: '高等数学',
+          title: '失败写入题',
+          rating: EduFsrsRating.again,
+        ),
+        throwsA(isA<FileSystemException>()),
+      );
+
+      final st = container.read(eduFsrsStateProvider);
+      expect(st.recordByKey('高数/稳固题'), isNotNull);
+      expect(st.recordByKey('高数/失败写入题'), isNull);
+    });
+
+    test('syncs FSRS store + studyLedgerProvider + eduBookshelfProvider examDateIso with honest counts & sorting',
+        () async {
+      final fsrsDir = Directory('${tempDir.path}/fsrs');
+      final shelfDir = Directory('${tempDir.path}/shelf');
+      final store = EduFsrsStore(rootDir: () async => fsrsDir);
+      final shelfRepo = EduBookshelfRepository(rootDir: () async => shelfDir);
+
+      // Seed bookshelf with 3 subjects:
+      // - 线性代数: exam in 2 days (nearest!)
+      // - 高等数学 (renamed from ledger alias '高数'): exam in 10 days
+      // - 概率统计: no exam date yet
+      // - 物理实验: archived (excluded from overall finals dashboard)
+      await shelfRepo.save(
+        EduBookshelfState(
+          books: [
+            EduSubjectBook(
+              id: 'subj_math',
+              name: '高等数学',
+              ledgerSubject: '高数',
+              accentIndex: 0,
+              examDateIso: '2027-01-20',
+              updatedAt: baseTime.toIso8601String(),
+            ),
+            EduSubjectBook(
+              id: 'subj_la',
+              name: '线性代数',
+              accentIndex: 1,
+              examDateIso: '2027-01-12',
+              updatedAt: baseTime.toIso8601String(),
+            ),
+            EduSubjectBook(
+              id: 'subj_prob',
+              name: '概率统计',
+              accentIndex: 2,
+              updatedAt: baseTime.toIso8601String(),
+            ),
+            EduSubjectBook(
+              id: 'subj_arch',
+              name: '物理实验',
+              accentIndex: 3,
+              examDateIso: '2027-01-11',
+              updatedAt: baseTime.toIso8601String(),
+              archived: true,
+            ),
+          ],
+          activeSubjectId: 'subj_math',
+        ),
+      );
+
+      final ledger = StudyLedger(
+        items: [
+          StudyLedgerItem(
+            key: '高数/账本仅看过题',
+            subject: '高数',
+            title: '账本仅看过题',
+            sessionId: 's1',
+            status: StudyItemStatus.viewed,
+            assisted: false,
+            seenAnswer: true,
+            updatedAt: baseTime.toIso8601String(),
+          ),
+          StudyLedgerItem(
+            key: '高数/账本独立过题',
+            subject: '高数',
+            title: '账本独立过题',
+            sessionId: 's1',
+            status: StudyItemStatus.independentPass,
+            assisted: false,
+            updatedAt: baseTime.subtract(const Duration(days: 1)).toIso8601String(),
+            nextReviewAt: baseTime.add(const Duration(days: 6)).toIso8601String(),
+            reviewStage: 2,
+          ),
+          StudyLedgerItem(
+            key: '物理实验/归档题',
+            subject: '物理实验',
+            title: '归档题',
+            sessionId: 's9',
+            status: StudyItemStatus.viewed,
+            assisted: false,
+            updatedAt: baseTime.toIso8601String(),
+          ),
+        ],
+      );
+
+      final container = ProviderContainer(
+        overrides: [
+          eduHostScopeProvider.overrideWithValue('scope-sync'),
+          eduFsrsStoreProvider.overrideWithValue(store),
+          eduFsrsClockProvider.overrideWithValue(() => baseTime),
+          eduBookshelfRepoProvider.overrideWithValue(shelfRepo),
+          studyLedgerProvider.overrideWith((ref) async => ledger),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      final sub = container.listen(eduFsrsStateProvider, (_, _) {});
+      addTearDown(sub.close);
+      await container.read(eduBookshelfProvider.notifier).ready;
+      await container.read(studyLedgerProvider.future);
+      final notifier = container.read(eduFsrsStateProvider.notifier);
+      await notifier.ready;
+
+      // Cross-lesson escalation: mock miss + Feynman gap on the same concept -> repeatSlipEscalated!
+      await notifier.recordMockItemOutcome(
+        key: '线代/正交对角化',
+        subject: '线性代数',
+        title: '正交对角化',
+        correct: false,
+        mistakeTag: 'domain_or_boundary',
+        now: baseTime.subtract(const Duration(days: 1)),
+      );
+      final feynmanOut = await notifier.recordFeynmanGap(
+        key: '线代/正交对角化',
+        subject: '线性代数',
+        title: '正交对角化',
+        gapFlag: 'missingBoundary',
+        peekedReference: true,
+        now: baseTime,
+      );
+      expect(feynmanOut.triggeredEscalation, isTrue);
+      expect(feynmanOut.record.sourceKind, EduFsrsSourceKind.feynman);
+      expect(feynmanOut.record.mistakeCounts['domain_or_boundary'], 1);
+      expect(feynmanOut.record.mistakeCounts['missingBoundary'], 1);
+
+      // Assisted mock correct on 概率统计 -> capped at hard, counted in viewedOnly (NOT independentPass!).
+      final assistedMock = await notifier.recordMockItemOutcome(
+        key: '概率/贝叶斯公式',
+        subject: '概率统计',
+        title: '贝叶斯公式',
+        correct: true,
+        assisted: true,
+        now: baseTime.subtract(const Duration(days: 2)),
+      );
+      expect(assistedMock.effectiveRating, EduFsrsRating.hard);
+      expect(assistedMock.record.isCurrentlyIndependentPass, isFalse);
+
+      // Unassisted confident mock correct on 线性代数.
+      final cleanMock = await notifier.recordMockItemOutcome(
+        key: '线代/秩不等式',
+        subject: '线性代数',
+        title: '秩不等式',
+        correct: true,
+        confident: true,
+        now: baseTime.subtract(const Duration(days: 1)),
+      );
+      expect(cleanMock.effectiveRating, EduFsrsRating.easy);
+      expect(cleanMock.record.isCurrentlyIndependentPass, isTrue);
+
+      final st = container.read(eduFsrsStateProvider);
+      final readiness = notifier.overallFinalsRadar();
+
+      // Backdated reviews never rewind live dashboard clock behind eduFsrsClockProvider.
+      expect(st.overallReadiness.generatedAt, baseTime);
+      expect(st.avgExamRetention, readiness.avgExamRetention);
+
+      // Archived subject excluded from overall finals list.
+      expect(readiness.subjects.map((s) => s.subjectName).toList(), ['线性代数', '高等数学', '概率统计']);
+
+      // Honest separation across all active items:
+      // independentPass: 线代/秩不等式, 高数/账本独立过题 -> 2
+      // viewedOnly: 高数/账本仅看过题, 概率/贝叶斯公式 (assisted only!) -> 2
+      // needsConsolidation: 线代/正交对角化 (escalated lapse) -> 1
+      expect(st.independentPassCount, 2);
+      expect(st.viewedOnlyCount, 2);
+      expect(st.needsConsolidationCount, 1);
+      expect(st.totalTrackedCount, 5);
+      expect(st.escalatedCount, 1);
+
+      // Exam retention R(t_exam) is present for dated subjects, strictly null for undated subject.
+      final la = readiness.subjects[0];
+      final mathSubj = readiness.subjects[1];
+      final prob = readiness.subjects[2];
+      expect(la.daysUntilExam, 2);
+      expect(la.avgExamRetention, isNotNull);
+      expect(la.avgExamRetention!, lessThan(la.currentRetention));
+      expect(mathSubj.daysUntilExam, 10);
+      expect(mathSubj.avgExamRetention, isNotNull);
+      expect(prob.daysUntilExam, isNull);
+      expect(prob.avgExamRetention, isNull);
+      expect(st.avgExamRetention, isNotNull);
+
+      // radarForSubject resolves by book ID, display name, AND legacy ledger alias!
+      final byId = notifier.radarForSubject('subj_math');
+      final byName = notifier.radarForSubject('高等数学');
+      final byAlias = notifier.radarForSubject('高数');
+      expect(byId.totalCards, 2);
+      expect(byName.totalCards, 2);
+      expect(byAlias.totalCards, 2);
+      expect(byId.subjects.single.examDaysRemaining, closeTo(10.0, 1e-6));
+
+      // escalatedRepeatSlips filterable by book ID or subject name.
+      expect(notifier.escalatedRepeatSlips().map((r) => r.key), ['线代/正交对角化']);
+      expect(notifier.escalatedRepeatSlips(subjectId: 'subj_la').map((r) => r.key), ['线代/正交对角化']);
+      expect(notifier.escalatedRepeatSlips(subjectId: 'subj_math'), isEmpty);
+
+      // forgettingRiskMap uses R(t_exam) when dated: setting an exam date on 概率统计 raises projected risk!
+      final riskBeforeExam = notifier.forgettingRiskMap(subjectId: 'subj_prob')['概率/贝叶斯公式']!;
+      await container.read(eduBookshelfProvider.notifier).setExamDate('subj_prob', '2027-01-24');
+      final riskWithExam = notifier.forgettingRiskMap(subjectId: 'subj_prob')['概率/贝叶斯公式']!;
+      expect(riskWithExam, greaterThan(riskBeforeExam));
+    });
+  });
+}
