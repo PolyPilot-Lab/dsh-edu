@@ -3894,7 +3894,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                                       padding: const EdgeInsets.only(bottom: 8),
                                       child: ErrorBanner(
                                         message: error!,
-                                        details: errorDetail,
+                                        details: edu ? null : errorDetail,
                                         onDismiss: () {
                                           if (sessionId == null) {
                                             setState(() => _localError = null);
