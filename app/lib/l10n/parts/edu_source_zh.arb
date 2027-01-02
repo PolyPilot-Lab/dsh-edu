@@ -15,8 +15,8 @@
       }
     }
   },
-  "eduSourceOneNotice": "查看答案只展开当前这一题，其余题目保持遮挡。",
-  "eduSourceGroupNotice": "这组答案无法按题分开，查看后这份资料里的题目都会算已看。",
+  "eduSourceOneNotice": "查看答案只会把这道题标为已看，其他题的答案仍会遮挡。",
+  "eduSourceGroupNotice": "这组答案无法按题分开。查看后，这份资料里已识别的题目都会标为已看。",
   "eduSourceFileNotice": "这组答案无法按题分开，查看后这份资料会算已看。",
   "eduSourceSaved": "已看",
   "eduSourceSaveFailed": "记录没存上，答案先保持遮挡，请重试。",

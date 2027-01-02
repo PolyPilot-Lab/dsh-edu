@@ -20637,13 +20637,13 @@ abstract class L10n {
   /// No description provided for @eduSourceOneNotice.
   ///
   /// In zh, this message translates to:
-  /// **'查看答案只展开当前这一题，其余题目保持遮挡。'**
+  /// **'查看答案只会把这道题标为已看，其他题的答案仍会遮挡。'**
   String get eduSourceOneNotice;
 
   /// No description provided for @eduSourceGroupNotice.
   ///
   /// In zh, this message translates to:
-  /// **'这组答案无法按题分开，查看后这份资料里的题目都会算已看。'**
+  /// **'这组答案无法按题分开。查看后，这份资料里已识别的题目都会标为已看。'**
   String get eduSourceGroupNotice;
 
   /// No description provided for @eduSourceFileNotice.

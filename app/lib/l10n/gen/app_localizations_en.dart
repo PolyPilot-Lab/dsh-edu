@@ -11752,11 +11752,11 @@ class L10nEn extends L10n {
   }
 
   @override
-  String get eduSourceOneNotice => 'Showing an answer reveals only that question. The rest stay hidden.';
+  String get eduSourceOneNotice => 'Showing an answer marks only that question as viewed. The rest stay hidden.';
 
   @override
   String get eduSourceGroupNotice =>
-      'These answers can\'t be split by question, so showing them counts every recognized question here as viewed.';
+      'These answers can\'t be split by question. Showing them marks all recognized questions in this material as viewed.';
 
   @override
   String get eduSourceFileNotice =>
