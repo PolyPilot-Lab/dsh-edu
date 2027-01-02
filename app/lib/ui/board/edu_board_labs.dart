@@ -3,7 +3,7 @@
 // - IntegralLabWidget: Left/Mid/Right Riemann sums, partition slider n (1..32), & convergence sweep animation
 // - VectorPlaneLabWidget: drag vector tips on 0.5 grid, linear combos, ghost unit square & animated 2x2 matrix transform
 //
-// Interactive hit areas call [EduBoardGestureLock.of(context)] so dragging a handle or
+// Interactive hit areas use [EduBoardGestureLock] so dragging a handle or
 // slider never fights the surrounding 2D canvas pan gesture.
 
 import 'dart:math' as math;
@@ -11,82 +11,18 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
 import '../../board/edu_board_model.dart';
+import '../../board/edu_board_visual_frame.dart';
 import '../../feel/feel.dart';
 import '../common/stylus_slider.dart';
 import '../theme/app_icons.dart';
 import '../theme/theme.dart';
+import 'edu_board_interaction.dart';
 import 'labs/edu_lab_calculus.dart';
 import 'labs/edu_lab_geometry.dart' show EduStemV3LabView;
 import 'labs/edu_lab_humanities.dart';
 import 'labs/edu_lab_prob_matrix.dart';
 
-/// Inherited hook provided by [EduBoardCanvas] so embedded movable widgets
-/// (sliders, vector handles, dsh-ui controls) temporarily pause canvas panning.
-class EduBoardGestureLock extends InheritedWidget {
-  const EduBoardGestureLock({
-    super.key,
-    required this.onLockChanged,
-    required super.child,
-  });
-
-  final ValueChanged<bool> onLockChanged;
-
-  static ValueChanged<bool>? maybeOf(BuildContext context) =>
-      context.dependOnInheritedWidgetOfExactType<EduBoardGestureLock>()?.onLockChanged;
-
-  @override
-  bool updateShouldNotify(EduBoardGestureLock old) => old.onLockChanged != onLockChanged;
-}
-
-/// Wraps an interactive widget so touching it pauses single-finger canvas pan.
-class EduBoardInteractiveZone extends StatefulWidget {
-  const EduBoardInteractiveZone({super.key, required this.child});
-
-  final Widget child;
-
-  @override
-  State<EduBoardInteractiveZone> createState() => _EduBoardInteractiveZoneState();
-}
-
-class _EduBoardInteractiveZoneState extends State<EduBoardInteractiveZone> {
-  final _pointers = <int>{};
-  ValueChanged<bool>? _lock;
-
-  void _sync() => _lock?.call(_pointers.isNotEmpty);
-
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    _lock = EduBoardGestureLock.maybeOf(context);
-  }
-
-  @override
-  void dispose() {
-    if (_pointers.isNotEmpty) {
-      _pointers.clear();
-      _lock?.call(false);
-    }
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) => Listener(
-    behavior: HitTestBehavior.translucent,
-    onPointerDown: (e) {
-      _pointers.add(e.pointer);
-      _sync();
-    },
-    onPointerUp: (e) {
-      _pointers.remove(e.pointer);
-      _sync();
-    },
-    onPointerCancel: (e) {
-      _pointers.remove(e.pointer);
-      _sync();
-    },
-    child: widget.child,
-  );
-}
+export 'edu_board_interaction.dart';
 
 /// Dispatches [EduLabSpec] to its native interactive widget.
 class EduLabView extends StatelessWidget {
@@ -95,6 +31,8 @@ class EduLabView extends StatelessWidget {
     required this.spec,
     this.drawProgress = 1.0,
     this.onInteractionReport,
+    this.emphasis = 0,
+    this.controlledX,
     this.suppressLabPredictGate = false,
     this.predictResponse,
     this.onPredictUnlockedChanged,
@@ -107,6 +45,8 @@ class EduLabView extends StatelessWidget {
 
   /// Optional interaction callback emitted by interactive labs.
   final ValueChanged<String>? onInteractionReport;
+  final double emphasis;
+  final double? controlledX;
 
   /// Avoids nesting a second [EduPredictGateCard] when the enclosing card already wraps this lab.
   final bool suppressLabPredictGate;
@@ -115,48 +55,41 @@ class EduLabView extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final p = (MediaQuery.maybeDisableAnimationsOf(context) ?? false) ? 1.0 : drawProgress.clamp(0.0, 1.0);
+    final p = drawProgress > 0 && (MediaQuery.maybeDisableAnimationsOf(context) ?? false)
+        ? 1.0
+        : drawProgress.clamp(0.0, 1.0);
+    void report(String message) {
+      EduBoardGestureLock.edited(context);
+      onInteractionReport?.call(message);
+    }
+
     Widget inner = switch (spec) {
-      final EduLabTangent tangent => TangentLabWidget(spec: tangent, drawProgress: p),
+      final EduLabTangent tangent => TangentLabWidget(
+        spec: tangent,
+        drawProgress: p,
+        controlledX: controlledX,
+        onLearnerEdit: (_) => EduBoardGestureLock.edited(context),
+      ),
       final EduLabIntegral integral => IntegralLabWidget(spec: integral, drawProgress: p),
       final EduLabVectorPlane plane => VectorPlaneLabWidget(spec: plane, drawProgress: p),
       EduLabExprCalculus(:final spec) => ExprCalculusLabWidget(
         spec: spec,
         drawProgress: p,
-        onInteractionReport: onInteractionReport,
+        onInteractionReport: report,
       ),
-      EduLabSignalWave(:final spec) => SignalWaveLabWidget(
-        spec: spec,
-        drawProgress: p,
-        onInteractionReport: onInteractionReport,
-      ),
-      EduLabProbability(:final spec) => ProbabilityLabWidget(
-        spec: spec,
-        drawProgress: p,
-        onInteractionReport: onInteractionReport,
-      ),
-      EduLabMatrixSteps(:final spec) => MatrixStepsLabWidget(
-        spec: spec,
-        drawProgress: p,
-        onInteractionReport: onInteractionReport,
-      ),
-      EduLabConceptMap(:final spec) => ConceptMapLabWidget(
-        spec: spec,
-        onInteractionReport: onInteractionReport,
-      ),
-      EduLabClozeRecall(:final spec) => ClozeRecallLabWidget(
-        spec: spec,
-        onInteractionReport: onInteractionReport,
-      ),
-      EduLabStemV3(:final spec) => EduStemV3LabView(
-        spec: spec,
-        drawProgress: p,
-        onInteractionReport: onInteractionReport,
-      ),
+      EduLabSignalWave(:final spec) => SignalWaveLabWidget(spec: spec, drawProgress: p, onInteractionReport: report),
+      EduLabProbability(:final spec) => ProbabilityLabWidget(spec: spec, drawProgress: p, onInteractionReport: report),
+      EduLabMatrixSteps(:final spec) => MatrixStepsLabWidget(spec: spec, drawProgress: p, onInteractionReport: report),
+      EduLabConceptMap(:final spec) => ConceptMapLabWidget(spec: spec, onInteractionReport: report),
+      EduLabClozeRecall(:final spec) => ClozeRecallLabWidget(spec: spec, onInteractionReport: report),
+      EduLabStemV3(:final spec) => EduStemV3LabView(spec: spec, drawProgress: p, onInteractionReport: report),
     };
 
-    // Each STEM widget owns its gesture lock.
-    if (spec is EduLabStemV3) return inner;
+    // The other families already have an interactive zone of their own.
+    if (spec is EduLabTangent || spec is EduLabIntegral || spec is EduLabVectorPlane) {
+      inner = EduBoardInteractiveZone(child: inner);
+    }
+    inner = EduBoardVisualStage(target: EduBoardVisualTarget.lab, progress: p, emphasis: emphasis, child: inner);
 
     if (!suppressLabPredictGate) {
       final predict = spec.predict;
@@ -166,13 +99,12 @@ class EduLabView extends StatelessWidget {
           response: predictResponse,
           onRevealedChanged: onPredictUnlockedChanged,
           onPicked: (idx) => onInteractionReport?.call('先猜后看：选择了「${predict.options[idx]}」'),
-          // The lab fades in below the gate so its reset button stays visible.
-          child: p < 1 ? Opacity(opacity: (p * 4).clamp(0.0, 1.0), child: inner) : inner,
+          child: inner,
         );
       }
     }
 
-    return EduBoardInteractiveZone(child: inner);
+    return inner;
   }
 }
 
@@ -251,7 +183,16 @@ double snapLabTransformMilestone(double raw, {double magnetRadius = 0.025}) {
 // ── 1. Tangent Lab ──────────────────────────────────────────────────────────
 
 class TangentLabWidget extends StatefulWidget {
-  const TangentLabWidget({super.key, required this.spec, this.drawProgress = 1.0});
+  const TangentLabWidget({
+    super.key,
+    required this.spec,
+    this.drawProgress = 1.0,
+    this.controlledX,
+    this.onLearnerEdit,
+  });
+
+  final double? controlledX;
+  final ValueChanged<double>? onLearnerEdit;
 
   final EduLabTangent spec;
   final double drawProgress;
@@ -261,7 +202,21 @@ class TangentLabWidget extends StatefulWidget {
 }
 
 class _TangentLabWidgetState extends State<TangentLabWidget> {
-  late double _x = widget.spec.at;
+  late double _x = widget.controlledX ?? widget.spec.at;
+  bool _learnerOwned = false;
+
+  @override
+  void didUpdateWidget(TangentLabWidget oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!_learnerOwned && widget.controlledX != null) _x = widget.controlledX!;
+  }
+
+  void _editX(double value) {
+    _learnerOwned = true;
+    setState(() => _x = value);
+    widget.onLearnerEdit?.call(value);
+  }
+
   bool _showSecant = false;
   bool _manipulating = false;
   late int? _lastDetentInteger = isLabIntegerMilestone(widget.spec.at) ? widget.spec.at.round() : null;
@@ -280,7 +235,7 @@ class _TangentLabWidgetState extends State<TangentLabWidget> {
     } else if (!isLabIntegerMilestone(next)) {
       _lastDetentInteger = null;
     }
-    setState(() => _x = next);
+    _editX(next);
   }
 
   void _setManipulating(bool active) {
@@ -308,13 +263,14 @@ class _TangentLabWidgetState extends State<TangentLabWidget> {
         selected: _showSecant,
         onTap: () {
           Feel.tick();
+          EduBoardGestureLock.edited(context);
           setState(() => _showSecant = !_showSecant);
         },
       ),
       onReset: moved
           ? () {
               _lastDetentInteger = isLabIntegerMilestone(widget.spec.at) ? widget.spec.at.round() : null;
-              setState(() => _x = widget.spec.at);
+              _editX(widget.spec.at);
             }
           : null,
       child: Column(
@@ -676,6 +632,7 @@ class _IntegralLabWidgetState extends State<IntegralLabWidget> with SingleTicker
   }
 
   void _toggleSweep() {
+    EduBoardGestureLock.edited(context);
     Feel.tick();
     if (_sweep.isAnimating) {
       _sweep.stop();
@@ -726,6 +683,7 @@ class _IntegralLabWidgetState extends State<IntegralLabWidget> with SingleTicker
                   InkWell(
                     onTap: () {
                       Feel.tick();
+                      EduBoardGestureLock.edited(context);
                       setState(() => _mode = m);
                     },
                     borderRadius: BorderRadius.circular(7),
@@ -761,6 +719,7 @@ class _IntegralLabWidgetState extends State<IntegralLabWidget> with SingleTicker
       ),
       onReset: _n != widget.spec.initialDivisions || _mode != _RiemannMode.mid
           ? () {
+              EduBoardGestureLock.edited(context);
               _sweep.stop();
               setState(() {
                 _n = widget.spec.initialDivisions.clamp(1, 32);
@@ -814,6 +773,7 @@ class _IntegralLabWidgetState extends State<IntegralLabWidget> with SingleTicker
                         if (crossedIntegralPartitionMilestone(_n, next)) {
                           Feel.detent();
                         }
+                        EduBoardGestureLock.edited(context);
                         setState(() => _n = next);
                       }
                     },
@@ -1086,6 +1046,7 @@ class _VectorPlaneLabWidgetState extends State<VectorPlaneLabWidget> with Single
 
   void _reset() {
     _anim.stop();
+    EduBoardGestureLock.edited(context);
     setState(() {
       _vectors = List.of(_initialVectors);
       _coeffs = [for (final c in widget.spec.combo) c.by];
@@ -1095,6 +1056,7 @@ class _VectorPlaneLabWidgetState extends State<VectorPlaneLabWidget> with Single
   }
 
   void _replayTransform() {
+    EduBoardGestureLock.edited(context);
     Feel.tick();
     if (_anim.isAnimating) {
       _anim.stop();
@@ -1212,6 +1174,7 @@ class _VectorPlaneLabWidgetState extends State<VectorPlaneLabWidget> with Single
                   if (isLabVectorLatticeMilestone(sx, sy)) {
                     Feel.detent();
                   }
+                  EduBoardGestureLock.edited(context);
                   setState(() {
                     _transformT = 0.0;
                     _vectors[idx] = _vectors[idx].copyWith(x: sx, y: sy);
@@ -1285,6 +1248,7 @@ class _VectorPlaneLabWidgetState extends State<VectorPlaneLabWidget> with Single
                           _lastTransformMilestone = null;
                         }
                         if (snapped != _transformT) {
+                          EduBoardGestureLock.edited(context);
                           setState(() => _transformT = snapped);
                         }
                       },
@@ -1324,6 +1288,7 @@ class _VectorPlaneLabWidgetState extends State<VectorPlaneLabWidget> with Single
                           if (crossedLabIntegerMilestone(_coeffs[i], next) != null) {
                             Feel.detent();
                           }
+                          EduBoardGestureLock.edited(context);
                           setState(() => _coeffs[i] = next);
                         }
                       },

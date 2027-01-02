@@ -1108,9 +1108,9 @@ void main() {
         expect(find.descendant(of: sheet, matching: find.text('高等数学')), findsNothing);
 
         // Re-import the original exam under the renamed subject and inspect the staged payload.
-        await tester.tap(find.text('点击选择试卷或课件文件'));
+        await tester.tap(find.text('选择试卷或讲义'));
         await pumpFrames(tester, 6);
-        await tester.tap(find.text('遮答案先试做'));
+        await tester.tap(find.text('隐藏答案练习'));
         await pumpFrames(tester, 8);
 
         final draft = container.read(draftStoreProvider).drafts['new']!;
@@ -1351,7 +1351,7 @@ void main() {
         tester.widget<EduStudyDesk>(find.byType(EduStudyDesk)).onStartSprint!();
         await pumpFrames(tester, 6);
         expect(find.textContaining('微积分终版'), findsWidgets);
-        await tester.tap(find.byKey(const ValueKey('edu-sprint-duration-15')));
+        await tester.tap(find.byKey(const ValueKey('edu-sprint-duration-30')));
         await pumpFrames(tester, 8);
 
         final sprint = container.read(eduSprintControllerProvider);

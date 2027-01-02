@@ -17,7 +17,7 @@ import '../../../feel/feel.dart';
 import '../../common/stylus_slider.dart';
 import '../../theme/app_icons.dart';
 import '../../theme/theme.dart';
-import '../edu_board_labs.dart' show EduBoardInteractiveZone;
+import '../edu_board_interaction.dart';
 import 'edu_lab_algorithm.dart';
 import 'edu_lab_chemistry.dart';
 import 'edu_lab_physics_circuit.dart';
@@ -256,6 +256,7 @@ class _EduGeometryLabWidgetState extends State<EduGeometryLabWidget> {
                   accentColor: pal.primary,
                   onTap: () {
                     Feel.tick();
+                    EduBoardGestureLock.edited(context);
                     setState(() => _state = _state.copyWith(showCircumcircle: !_state.showCircumcircle));
                   },
                 ),
@@ -267,6 +268,7 @@ class _EduGeometryLabWidgetState extends State<EduGeometryLabWidget> {
                   accentColor: pal.accent,
                   onTap: () {
                     Feel.tick();
+                    EduBoardGestureLock.edited(context);
                     setState(() => _state = _state.copyWith(showOrthocenter: !_state.showOrthocenter));
                   },
                 ),
@@ -278,6 +280,7 @@ class _EduGeometryLabWidgetState extends State<EduGeometryLabWidget> {
                   accentColor: pal.amber,
                   onTap: () {
                     Feel.tick();
+                    EduBoardGestureLock.edited(context);
                     setState(() => _state = _state.copyWith(showEulerLine: !_state.showEulerLine));
                   },
                 ),
@@ -289,6 +292,7 @@ class _EduGeometryLabWidgetState extends State<EduGeometryLabWidget> {
                   accentColor: pal.secondary,
                   onTap: () {
                     Feel.tick();
+                    EduBoardGestureLock.edited(context);
                     setState(() => _state = _state.copyWith(showAltitudes: !_state.showAltitudes));
                   },
                 ),

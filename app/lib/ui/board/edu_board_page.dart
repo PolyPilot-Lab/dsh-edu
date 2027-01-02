@@ -11,6 +11,7 @@ import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:clock/clock.dart';
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
@@ -35,6 +36,7 @@ import '../../board/edu_board_player.dart';
 import '../../board/edu_board_store.dart';
 import '../../board/edu_board_timeref.dart';
 import '../../board/edu_board_vision_payload.dart';
+import '../../board/edu_board_visual_frame.dart';
 import '../../board/edu_math_expr.dart' show EduMathVerifier;
 import '../../edu/edu_bookshelf_store.dart' show eduBookshelfProvider;
 import '../../edu/edu_workspace_bridge.dart' show bumpEduBoardArchive, eduBoardArchiveProvider;
@@ -51,6 +53,7 @@ import '../edu/edu_source_viewer_sheet.dart';
 import '../speech/speech_ui.dart';
 import '../theme/app_icons.dart';
 import '../theme/theme.dart';
+import '../edu/edu_studio_tokens.dart';
 import 'edu_board_canvas.dart';
 import 'edu_board_card.dart';
 import 'edu_board_controllers.dart';
@@ -313,6 +316,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
   // lectures and by _writingNotifier during standalone replay, so cards never
   // drift across dual clocks or detach on mode transitions.
   final Map<String, ValueNotifier<double>> _cardWriteProgress = {};
+  final _visualFrames = ValueNotifier<List<EduBoardVisualFrame>>(const []);
   String? _playerWriteStepId;
   // The latest schedule can lag the visible ink after a chunk arrives or
   // a manual resume starts a fresh utterance. Keep its clock separate.
@@ -1248,6 +1252,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     _autoPlayNotifier.dispose();
     _writingNotifier.removeListener(_mirrorStandaloneWriteProgress);
     _writingNotifier.dispose();
+    _visualFrames.dispose();
     for (final notifier in _cardWriteProgress.values) {
       notifier.dispose();
     }
@@ -1349,6 +1354,8 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
   void _syncPlayerWriteProgress() {
     final player = _player;
     if (player == null || player.isDisposed) return;
+    final frames = player.visualFrames;
+    if (!listEquals(_visualFrames.value, frames)) _visualFrames.value = frames;
     final activeId = player.currentStepId;
     final prevId = _playerWriteStepId;
     if (prevId != null && prevId != activeId) {
@@ -1603,6 +1610,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
   }
 
   void _focusStep(int index, {bool instant = false, bool resetDetached = true, int? fromIndex}) {
+    if (_player?.advancementInhibited ?? false) return;
     if (_viewport.width <= 0 || _viewport.height <= 0) return;
     if (_revealedCount == 0) return;
     final layout = _layout;
@@ -1971,6 +1979,30 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     if (!_playerTicker!.isActive) {
       _playerTicker!.start();
     }
+  }
+
+  void _onInteractionContact(EduBoardInteractionContact contact, EduBoardContactPhase phase) {
+    final player = _player;
+    if (player == null) return;
+    final held = player.interactionHeld;
+    player.onInteractionContact(contact, phase);
+    if (phase == EduBoardContactPhase.cancel) {
+      // Zone disposal can cancel a contact while Flutter is finalizing the tree.
+      scheduleMicrotask(() {
+        if (mounted && identical(_player, player)) _syncPlayerWriteProgress();
+      });
+      return;
+    }
+    _syncPlayerWriteProgress();
+    if (held != player.interactionHeld) setState(() {});
+  }
+
+  void _continueFromInteractionHold() {
+    final player = _player;
+    if (player == null) return;
+    _handlePlayerEffects(player.continueFromInteractionHold(nowMs: _playerNowMs()));
+    _syncPlayerWriteProgress();
+    setState(() {});
   }
 
   void _drivePlayerTick() {
@@ -2648,7 +2680,8 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     if (_awaitingLedger ||
         player == null ||
         player.isDisposed ||
-        player.phase != EduPlayerPhase.stepPaused) {
+        player.phase != EduPlayerPhase.stepPaused ||
+        player.advancementInhibited) {
       return;
     }
     player.setAdvanceMode(_currentAdvanceMode());
@@ -3473,7 +3506,13 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
         ),
       );
     }
-    final boardTheme = _surface.isDarkBoard ? _boardDarkTheme : _boardLightTheme;
+    final appTheme = Theme.of(context);
+    // Keep the board's typography consistent while the controls animate
+    // between chalk and paper. Only inherit matching desk colors.
+    final base = _surface.isDarkBoard ? _boardDarkTheme : _boardLightTheme;
+    final boardTheme = appTheme.extension<EduStudioPalette>() != null && base.brightness == appTheme.brightness
+        ? base.copyWith(colorScheme: appTheme.colorScheme, extensions: appTheme.extensions.values)
+        : base;
     final overlayStyle = (_surface.isDarkBoard ? SystemUiOverlayStyle.light : SystemUiOverlayStyle.dark).copyWith(
       statusBarColor: Colors.transparent,
       systemNavigationBarColor: Colors.transparent,
@@ -3585,20 +3624,19 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
         ? computeCaptureWorldRect(strokes: _circledInkStrokes, stepRects: const [], padding: 0.0)
         : Rect.zero;
 
-    final chromeBg = chalk
-        ? const Color(0xFF1F332B).withValues(alpha: 0.94)
-        : theme.colorScheme.surface.withValues(alpha: 0.94);
-    final chromeBorder = chalk ? const Color(0xFF3E5E52) : scheme.outlineVariant;
-    final chromeFg = chalk ? const Color(0xFFEEF5F0) : scheme.onSurface;
-    final chromeSubFg = chalk ? const Color(0xFFAEC5BA) : colors.textTertiary;
-    final chromeAccent = chalk ? const Color(0xFF7CC4FF) : scheme.primary;
-    final tonalBtnBg = chalk ? const Color(0xFF2B493E) : scheme.secondaryContainer;
-    final tonalBtnFg = chalk ? const Color(0xFFE7F6EF) : scheme.onSecondaryContainer;
-    final primaryPillBg = chalk ? const Color(0xFF2E5447) : scheme.primary;
-    final primaryPillFg = chalk ? const Color(0xFFF0F9F4) : scheme.onPrimary;
+    final studio = theme.extension<EduStudioPalette>();
+    final chromeBg = (studio?.card ?? scheme.surface).withValues(alpha: 0.94);
+    final chromeBorder = scheme.outlineVariant;
+    final chromeFg = scheme.onSurface;
+    final chromeSubFg = colors.textTertiary;
+    final chromeAccent = scheme.primary;
+    final tonalBtnBg = scheme.primaryContainer;
+    final tonalBtnFg = scheme.onPrimaryContainer;
+    final primaryPillBg = scheme.primary;
+    final primaryPillFg = scheme.onPrimary;
 
     return Scaffold(
-      backgroundColor: switch (_surface) {
+      backgroundColor: studio?.boardPaper ?? switch (_surface) {
         EduBoardSurface.chalkboard => const Color(0xFF182822),
         EduBoardSurface.gridPaper => const Color(0xFFF6F9FC),
         EduBoardSurface.whiteboard => const Color(0xFFFAF9F5),
@@ -3629,10 +3667,16 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
             showTeacherCues: _cueOverlay.showCues,
             stepAnchors: _measuredAnchors,
             anchorVersion: _anchorVersion,
-            // Prediction and lab controls use the same child gesture lock.
-            // Opening that gate must not skip the rest of a spoken answer.
+            onInteractionContact: _onInteractionContact,
+            onLiveEdit: (stepId) {
+              final player = _player;
+              if (player == null || !player.onLiveEdit(stepId)) return;
+              _syncPlayerWriteProgress();
+              setState(() {});
+            },
+            onVisualUsable: _player?.setVisualUsable,
             onInteractiveTouch: () {
-              if (_beatProgress == null) _finishWritingNow();
+              if (_player == null) _finishWritingNow();
             },
             activeStepId: activeStep.id,
             circledStepIds: _circledStepIds,
@@ -3706,6 +3750,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
                     _player?.segment == EduStepNarrationSegment.explanation,
                 lecturePaused: (_player?.hasCheckpoint ?? false) || _player?.phase == EduPlayerPhase.paused,
                 writeProgressListenable: _cardProgressFor(step.id),
+                visualFrames: _player?.currentStepId == step.id ? _visualFrames : null,
                 beatTimeline: step.id == _playerWriteStepId ? _beatTimeline : null,
                 readingPhase: readState.phaseOf(_readIdFor(step)),
                 onAnchorsMeasured: (anchors) {
@@ -3851,7 +3896,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
                                     color: switch (_surface) {
                                       EduBoardSurface.whiteboard => const Color(0xFFF3EFE6),
                                       EduBoardSurface.gridPaper => const Color(0xFFD6E6FA),
-                                      EduBoardSurface.chalkboard => const Color(0xFF1F4D3B),
+                                      EduBoardSurface.chalkboard => scheme.primaryContainer,
                                     },
                                     border: Border.all(color: chromeAccent, width: 1.2),
                                   ),
@@ -4187,7 +4232,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
                                         color: switch (_surface) {
                                           EduBoardSurface.whiteboard => const Color(0xFFF3EFE6),
                                           EduBoardSurface.gridPaper => const Color(0xFFD6E6FA),
-                                          EduBoardSurface.chalkboard => const Color(0xFF1F4D3B),
+                                          EduBoardSurface.chalkboard => scheme.primaryContainer,
                                         },
                                         border: Border.all(color: chromeAccent, width: 1.2),
                                       ),
@@ -4958,6 +5003,16 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
                           ),
                         ],
                       ),
+                    ),
+                  ),
+                if (_player?.interactionHeld ?? false)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 8),
+                    child: ActionChip(
+                      key: const ValueKey('edu-board-continue-interaction'),
+                      avatar: const Icon(AppIcons.play, size: 16),
+                      label: const Text('试完继续'),
+                      onPressed: _continueFromInteractionHold,
                     ),
                   ),
                 // Hide checkpoint resume while voice call owns narration so users do not tap a dead button.

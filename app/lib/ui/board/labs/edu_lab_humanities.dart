@@ -15,7 +15,7 @@ import '../../../board/edu_lab_humanities_spec.dart';
 import '../../../feel/feel.dart';
 import '../../theme/app_icons.dart';
 import '../../theme/theme.dart';
-import '../edu_board_labs.dart' show EduBoardInteractiveZone;
+import '../edu_board_interaction.dart';
 
 // ── 1. Concept Map Lab ──────────────────────────────────────────────────────
 
@@ -77,6 +77,7 @@ class _ConceptMapLabWidgetState extends State<ConceptMapLabWidget> {
         onReset: selectedNode != null
             ? () {
                 Feel.tick();
+                EduBoardGestureLock.edited(context);
                 setState(() => _selectedId = null);
               }
             : null,
@@ -1229,6 +1230,7 @@ class _EduPredictGateCardState extends State<EduPredictGateCard> {
     final matched = _pickedIndex != null && challenge.isCorrect(_pickedIndex!);
 
     return EduBoardInteractiveZone(
+      componentId: 'prediction',
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [

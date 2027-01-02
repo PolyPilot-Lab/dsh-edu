@@ -19,7 +19,7 @@ import '../../../feel/feel.dart';
 import '../../common/stylus_slider.dart';
 import '../../theme/app_icons.dart';
 import '../../theme/theme.dart';
-import '../edu_board_labs.dart' show EduBoardInteractiveZone;
+import '../edu_board_interaction.dart';
 
 // ── Adaptive Chalk / Whiteboard Palette ─────────────────────────────────────
 
@@ -185,6 +185,7 @@ class _ExprCalculusLabWidgetState extends State<ExprCalculusLabWidget> with Sing
   }
 
   void _toggleSweep() {
+    EduBoardGestureLock.edited(context);
     Feel.tick();
     if (_sweep.isAnimating) {
       _sweep.stop();
@@ -208,6 +209,7 @@ class _ExprCalculusLabWidgetState extends State<ExprCalculusLabWidget> with Sing
     final movedFarAway = target != null && (next - target).abs() > widget.spec.goalTolerance * 2.5;
 
     if (next != _x || hit != _goalAchieved) {
+      EduBoardGestureLock.edited(context);
       setState(() {
         _x = next;
         _goalAchieved = hit;
@@ -273,6 +275,7 @@ class _ExprCalculusLabWidgetState extends State<ExprCalculusLabWidget> with Sing
   void _reset() {
     Feel.tick();
     _sweep.stop();
+    EduBoardGestureLock.edited(context);
     setState(_initFromSpec);
   }
 
@@ -339,6 +342,7 @@ class _ExprCalculusLabWidgetState extends State<ExprCalculusLabWidget> with Sing
                     accentColor: pal.secant,
                     onTap: () {
                       Feel.tick();
+                      EduBoardGestureLock.edited(context);
                       setState(() => _showSecant = !_showSecant);
                     },
                   ),
@@ -394,6 +398,7 @@ class _ExprCalculusLabWidgetState extends State<ExprCalculusLabWidget> with Sing
                     final distLo = (xVal - _lower).abs();
                     final distHi = (xVal - _upper).abs();
                     final snapped = (xVal * 10).roundToDouble() / 10;
+                    EduBoardGestureLock.edited(context);
                     setState(() {
                       if (distLo <= distHi) {
                         _lower = snapped.clamp(widget.spec.xMin, widget.spec.xMax);
@@ -1163,6 +1168,7 @@ class _SignalWaveLabWidgetState extends State<SignalWaveLabWidget> with SingleTi
   }
 
   void _toggleConvAnim() {
+    EduBoardGestureLock.edited(context);
     Feel.tick();
     if (_convAnim.isAnimating) {
       _convAnim.stop();
@@ -1227,6 +1233,7 @@ class _SignalWaveLabWidgetState extends State<SignalWaveLabWidget> with SingleTi
   void _reset() {
     Feel.tick();
     _convAnim.stop();
+    EduBoardGestureLock.edited(context);
     setState(_initFromSpec);
   }
 
@@ -1347,6 +1354,7 @@ class _SignalWaveLabWidgetState extends State<SignalWaveLabWidget> with SingleTi
                   final raw = -4.0 + frac * 8.0;
                   final snapped = (raw * 20).roundToDouble() / 20;
                   if ((snapped - _tau).abs() >= 0.01) {
+                    EduBoardGestureLock.edited(context);
                     setState(() => _tau = snapped.clamp(-4.0, 4.0));
                   }
                 }
