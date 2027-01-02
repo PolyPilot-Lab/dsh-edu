@@ -11,6 +11,7 @@ import '../../edu/edu_source_search.dart';
 import '../../edu/edu_workspace_bridge.dart' show eduLedgerKeyForQuestion;
 import '../../state/compose_inbox.dart';
 import '../../state/edu_host_scope.dart';
+import '../../state/hosts_state.dart' show activeHostProvider;
 import '../../state/sessions_state.dart';
 import '../../state/study_ledger_state.dart';
 import 'edu_micro_retest_sheet.dart';
@@ -234,30 +235,14 @@ Future<void> showNativeLedgerRetest(
     items: queue,
     autoBuildQueue: false,
     now: when,
-    verifyAnswer: (item, studentAnswer) {
-      final entry = cards[item.id];
-      if (entry == null) {
-        return verifyMicroRetestAnswer(item.expectedAnswer, studentAnswer, acceptedAliases: item.acceptedAliases);
-      }
-      final verdict = entry.question.checkAnswer(studentAnswer);
-      if (verdict == null) {
-        return const EduAnswerVerification(
-          isCorrect: false,
-          method: EduAnswerMatchMethod.normalizedText,
-          detail: '无法核验的作答格式',
-        );
-      }
-      return EduAnswerVerification(
-        isCorrect: verdict,
-        method: EduAnswerMatchMethod.normalizedText,
-        detail: verdict ? '客观题核验通过' : '与参考答案不一致',
-      );
-    },
+    verifyAnswer: (item, answer) => verifyPendingRetestAnswer(cards[item.id]!.question, answer),
     wrap: (sheet) => Consumer(
       builder: (route, owner, _) {
         sheetRoute = ModalRoute.of(route);
         owner.watch(eduHostScopeProvider);
+        owner.watch(activeHostProvider);
         owner.watch(currentSessionProvider);
+        owner.watch(currentSessionRevisionProvider);
         owner.watch(eduBookshelfProvider);
         if (current()) return sheet;
         return Material(
@@ -271,15 +256,9 @@ Future<void> showNativeLedgerRetest(
       const stale = '主机、会话或题目已变更，请重新打开复测。';
       if (!current()) return stale;
       final entry = cards[item.id]!;
-      final verdict = answer == null ? false : entry.question.checkAnswer(answer);
-      if (answer != null && verdict == null) {
-        // Reject unparseable input solely from the question type and student
-        // text so invalid formats can never leak a zero-penalty oracle.
-        return entry.question.isChoice ? '请填写选项字母。' : '暂时无法核验，请填写数值、分数或判断结果。';
-      }
       final result = await writer.recordPendingRetest(
         original: entry.original,
-        passed: answer != null && verdict == true,
+        passed: passed,
         samePromptKeys: entry.samePromptKeys,
         isCurrent: () => sheetRoute?.isCurrent == true && current(),
         now: now,

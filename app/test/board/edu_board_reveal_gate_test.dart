@@ -514,8 +514,8 @@ void main() {
     await tester.pumpAndSettle();
   }
 
-  final revealSource = find.text('查看原卷参考答案（记为已看）');
-  final sendSource = find.text('送上白板细讲');
+  final revealSource = find.text('看参考答案');
+  final sendSource = find.text('白板讲解');
 
   testWidgets('a source quote cannot enter another session with the same document', (tester) async {
     final first = <String>[];
@@ -579,6 +579,7 @@ void main() {
     await tester.ensureVisible(find.text('重新遮挡'));
     await tester.tap(find.text('重新遮挡'));
     await tester.pumpAndSettle();
+    expect(find.textContaining('受助'), findsNothing);
     for (final id in ['B', 'A']) {
       study = _Study(owner: original.container, sessionId: id);
       await open(tester, sourceBoard);
@@ -600,13 +601,15 @@ void main() {
     await tester.pumpAndSettle();
     expect(study.requests, isEmpty);
     expect(study.credited, isEmpty);
-    expect(find.text('未能保存查看记录，答案仍然遮挡。请重试。'), findsOneWidget);
+    expect(find.text('记录没存上，答案先保持遮挡，请重试。'), findsOneWidget);
     expect(find.text('Answer A'), findsNothing);
   });
 
   testWidgets('the current source sheet reveals its answer only after the ledger write', (tester) async {
     await openSource(tester);
     await tester.ensureVisible(revealSource);
+    expect(find.textContaining('受助').hitTestable(), findsOneWidget);
+    expect(study.requests, isEmpty);
     await tester.tap(revealSource);
     await tester.pump();
     expect(study.requests, ['q']);

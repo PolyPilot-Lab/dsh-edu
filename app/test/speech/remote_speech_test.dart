@@ -5,6 +5,7 @@ import 'package:dsh_app/l10n/l10n.dart';
 import 'package:dsh_app/speech/deepseek_speech.dart';
 import 'package:dsh_app/speech/voice_cloud.dart';
 import 'package:dsh_app/state/connection_state.dart';
+import 'package:dsh_app/state/edu_edition.dart';
 import 'package:dsh_app/state/hosts_state.dart';
 import 'package:dsh_app/state/voice_settings.dart';
 import 'package:dsh_app/ui/chat/voice/voice_controller.dart';
@@ -116,6 +117,28 @@ Future<void> _close(WidgetTester tester, _Host host) async {
 }
 
 void main() {
+  test('calls ignore legacy custom ASR only on local EDU hosts', () async {
+    Future<List<VoiceMode>> resolve(bool edu, HostRef host) async {
+      SharedPreferences.setMockInitialValues({VoiceSettingsController.preferenceKey: 'cloud'});
+      final modes = <VoiceMode>[];
+      final scope = ProviderContainer(overrides: [
+        eduEditionProvider.overrideWithValue(edu),
+        activeHostProvider.overrideWith(() => FixedActiveHost(host)),
+        voiceCloudProvider.overrideWithValue((mode) async {
+          modes.add(mode);
+          return FakeCloud();
+        }),
+      ]);
+      addTearDown(scope.dispose);
+      await scope.read(callRecognizerProvider)();
+      return modes;
+    }
+
+    expect(await resolve(false, HostRef.local), [VoiceMode.cloud]);
+    expect(await resolve(true, const HostRef.relay('pc')), [VoiceMode.cloud]);
+    expect(await resolve(true, HostRef.local), [VoiceMode.deepseek]);
+  });
+
   setUpAll(loadTestFonts);
   setUp(() => SharedPreferences.setMockInitialValues({VoiceSettingsController.preferenceKey: 'system'}));
 

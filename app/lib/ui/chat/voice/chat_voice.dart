@@ -10,6 +10,7 @@ import '../../../speech/voice_cloud.dart';
 import '../../../state/account_state.dart';
 import '../../../state/android_features.dart';
 import '../../../state/connection_state.dart';
+import '../../../state/edu_edition.dart';
 import '../../../state/hosts_state.dart' show HostKind, activeHostProvider;
 import '../../../state/streaming_asr_state.dart';
 import '../../../state/streaming_pcm_state.dart';
@@ -33,8 +34,12 @@ VoiceInputController chatVoiceInput(WidgetRef ref, TextEditingController input, 
     bridge: ref.read(voiceBridgeProvider),
     allowRemote: ref.read(voiceSettingsProvider.notifier).allowsRemote,
     mode: () async {
-      final mode = await ref.read(voiceSettingsProvider.notifier).ready();
-      return mounted() && ref.read(harmonyLocalVoiceProvider) ? voiceModeOnHarmonyLocal(mode) : mode;
+      var mode = await ref.read(voiceSettingsProvider.notifier).ready();
+      if (!mounted()) return mode;
+      if (ref.read(eduEditionProvider) && ref.read(activeHostProvider).kind != HostKind.relay) {
+        mode = voiceModeInEdu(mode);
+      }
+      return ref.read(harmonyLocalVoiceProvider) ? voiceModeOnHarmonyLocal(mode) : mode;
     },
     harmony: () => ref.read(operatingSystemProvider) == 'ohos',
     cloud: (mode) => ref.read(voiceCloudProvider)(mode),

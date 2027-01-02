@@ -17,6 +17,8 @@ import '../../board/edu_board_model.dart';
 import '../../edu/edu_bookshelf_batch_import.dart';
 import '../../edu/edu_bookshelf_model.dart';
 import '../../edu/edu_bookshelf_store.dart';
+import '../../edu/edu_micro_retest_queue.dart';
+import '../../edu/edu_pending_retest.dart';
 import '../../edu/edu_workspace_bridge.dart';
 import '../../feel/feel.dart';
 import '../../l10n/l10n.dart';
@@ -33,6 +35,7 @@ import '../../state/composer_insert.dart';
 import '../../state/connection_state.dart';
 import '../../state/edu_board_split_state.dart';
 import '../../state/edu_edition.dart';
+import '../../state/edu_host_scope.dart';
 import '../../state/engine_control.dart';
 import '../../state/hosts_state.dart';
 import '../../state/drawer_view_state.dart';
@@ -54,6 +57,7 @@ import '../companion/companion_page.dart';
 import '../common/app_dialog.dart';
 import '../common/app_sheet.dart';
 import '../common/empty_view.dart';
+import '../common/focus_hygiene.dart';
 import '../common/pressable.dart';
 import '../common/scroll_edge_fade.dart';
 import '../common/smooth_size.dart';
@@ -64,6 +68,7 @@ import '../edu/edu_bookshelf_material_actions.dart';
 import '../edu/edu_bookshelf_views.dart';
 import '../edu/edu_material_intake_sheet.dart';
 import '../edu/edu_media_source_picker.dart';
+import '../edu/edu_micro_retest_sheet.dart';
 import '../edu/edu_native_retest.dart';
 import '../engine/file_sharing_actions.dart';
 import '../engine/root_maintenance_banner.dart';
@@ -161,6 +166,7 @@ class SessionsDrawer extends ConsumerWidget {
     }
 
     void manageWorkspaces() {
+      dismissEditableFocus();
       Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const WorkspacesPage()));
       // Close once the page covers us, so "back" lands on the chat.
       Future<void>.delayed(AppMotion.slow, onClose);
@@ -258,6 +264,7 @@ class SessionsDrawer extends ConsumerWidget {
       if (companion)
         CompanionDrawerRow(
           onTap: () {
+            dismissEditableFocus();
             Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const CompanionPage(sections: true)));
             // Close once the page covers us, so "back" lands on the chat.
             Future<void>.delayed(AppMotion.slow, onClose);
@@ -300,13 +307,11 @@ class SessionsDrawer extends ConsumerWidget {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             if (edu && !selecting) ...[
-              SafeModeBanner(
-                padding: const EdgeInsets.fromLTRB(10, 8, 10, 4),
-                onDetails: () => onOpen(DrawerDestination.engine),
+              const SafeModeBanner(
+                padding: EdgeInsets.fromLTRB(10, 8, 10, 4),
               ),
-              RootMaintenanceBanner(
-                padding: const EdgeInsets.fromLTRB(10, 0, 10, 4),
-                onDetails: () => onOpen(DrawerDestination.engine),
+              const RootMaintenanceBanner(
+                padding: EdgeInsets.fromLTRB(10, 0, 10, 4),
               ),
               AccountNoticeCard(padding: const EdgeInsets.fromLTRB(10, 0, 10, 4), onLeave: onClose),
               Expanded(
@@ -357,7 +362,7 @@ class SessionsDrawer extends ConsumerWidget {
                         excluding: selecting,
                         child: IdentityBar(
                           onHost: () => showHostSheet(context, onManage: () => onOpen(DrawerDestination.remote)),
-                          onLocalDetails: () => onOpen(DrawerDestination.engine),
+                          onLocalDetails: edu ? null : () => onOpen(DrawerDestination.engine),
                           onFeatures: () => onOpen(DrawerDestination.features),
                           onSettings: () => onOpen(DrawerDestination.settings),
                           onSettingsHold: () => onOpen(DrawerDestination.settingsSearch),
@@ -665,6 +670,7 @@ class DrawerSessionList extends ConsumerWidget {
           ? DsBotDrawerRow(
               running: scope.bots.any((s) => s.running),
               onTap: () {
+                dismissEditableFocus();
                 Navigator.of(context).push(BotsPage.route());
                 // Close once the page covers us, so "back" lands on the chat.
                 Future<void>.delayed(AppMotion.slow, onClose);
@@ -1190,15 +1196,11 @@ class IdentityBar extends ConsumerWidget {
               StatusDot(tone: view.tone, size: 7),
               const SizedBox(width: 8),
               Expanded(
-                child: GestureDetector(
-                  behavior: HitTestBehavior.opaque,
-                  onTap: onLocalDetails,
-                  child: Text(
-                    statusLabel,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: theme.textTheme.bodySmall?.copyWith(color: colors.textTertiary),
-                  ),
+                child: Text(
+                  statusLabel,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.bodySmall?.copyWith(color: colors.textTertiary),
                 ),
               ),
               const SizedBox(width: 8),
@@ -1584,6 +1586,7 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
   String? _focusedSubjectId;
   int _focusedSubjectSeq = 0;
   bool _batchImporting = false;
+  bool _retesting = false;
 
   @override
   void initState() {
@@ -1710,6 +1713,7 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
   }
 
   void _openBoardDoc(EduBoardDoc doc, {EduBoardSnapshot? snapshot}) {
+    dismissEditableFocus();
     final shellWindow = AdaptiveChrome.layoutOf(context)?.window ?? MediaQuery.sizeOf(context);
     final splitCapable = WindowClass.ofSize(shellWindow) == WindowClass.expanded;
     final activeSessionId = ref.read(currentSessionProvider);
@@ -2150,7 +2154,105 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
       for (final item in subject.ledgerItems)
         if (item.isDueForRetest(effectiveNow)) item,
     ];
-    await showNativeLedgerRetest(context, ref, dueItems, now: effectiveNow);
+    await showNativeLedgerRetest(
+      context,
+      ref,
+      dueItems.isEmpty ? subject.ledgerItems : dueItems,
+      now: effectiveNow,
+    );
+  }
+
+  void _draftRetest(String prompt) {
+    final target = ComposeOrigin.capture(ref).afterSelectingNewChat;
+    bool current() => mounted && target.isCurrent(ref);
+    ref.read(currentSessionProvider.notifier).select(null);
+    if (!current()) return;
+    ref.read(composeInboxProvider.notifier).push(ComposeRequest(text: prompt, origin: target));
+    if (current()) widget.onClose();
+  }
+
+  Future<void> _startPendingMicroRetest(
+    EduBookshelfState bookshelf,
+    StudyLedger ledger,
+    List<StudyLedgerItem> targets,
+    DateTime effectiveNow,
+  ) async {
+    if (_retesting) return;
+    final origin = ComposeOrigin.capture(ref);
+    var closed = false;
+    ModalRoute<Object?>? sheetRoute;
+    bool ownerCurrent() =>
+        mounted && origin.isCurrent(ref) && identical(bookshelf, ref.read(eduBookshelfProvider));
+    bool sheetActive() => ownerCurrent() && !closed && (sheetRoute?.isCurrent ?? true);
+
+    final cards = eduPendingRetestCards(bookshelf: bookshelf, ledger: ledger, targets: targets);
+    final queue = EduMicroRetestQueue.buildQueue([for (final entry in cards.values) entry.card], now: effectiveNow);
+    if (queue.isEmpty) {
+      _draftRetest(eduRetestVariantDraft(ledger, targets.first));
+      return;
+    }
+
+    final writer = ref.read(studyLedgerWriterProvider);
+    final navigator = Navigator.of(context, rootNavigator: MediaQuery.sizeOf(context).width >= 720);
+    String? followup;
+    _retesting = true;
+    try {
+      await showEduMicroRetestSheet(
+        context,
+        items: queue,
+        autoBuildQueue: false,
+        now: effectiveNow,
+        verifyAnswer: (item, answer) => verifyPendingRetestAnswer(cards[item.id]!.question, answer),
+        // The modal lives on its own route. Retire it with its owner even
+        // when the drawer itself has already rebuilt for the next session.
+        wrap: (sheet) => Consumer(
+          builder: (context, owner, _) {
+            sheetRoute = ModalRoute.of(context);
+            owner.watch(activeHostProvider);
+            owner.watch(eduHostScopeProvider);
+            owner.watch(currentSessionProvider);
+            owner.watch(currentSessionRevisionProvider);
+            owner.watch(eduBookshelfProvider);
+            if (ownerCurrent()) return sheet;
+            return Material(
+              child: Center(
+                child: TextButton(
+                  onPressed: () => Navigator.of(context).maybePop(),
+                  child: const Text('复测来源已变更，点击关闭'),
+                ),
+              ),
+            );
+          },
+        ),
+        onRecord: (item, answer, passed) async {
+          const stale = '主机、会话或题目已变更，请重新打开复测。';
+          if (!sheetActive()) return stale;
+          final entry = cards[item.id]!;
+          final result = await writer.recordPendingRetest(
+            original: entry.original,
+            passed: passed,
+            samePromptKeys: entry.samePromptKeys,
+            isCurrent: sheetActive,
+            now: widget.now ?? ref.read(drawerClockProvider)(),
+          );
+          if (!sheetActive()) return stale;
+          if (result.blocked != null) {
+            bumpStudyLedger(ref);
+            return stale;
+          }
+          return result.ok ? null : '复测记录未保存，请重试。';
+        },
+        onSendWeaknessToTutor: (prompt) {
+          if (!sheetActive() || followup != null || !navigator.mounted) return;
+          followup = prompt;
+          navigator.maybePop();
+        },
+      );
+      if (ownerCurrent() && followup != null) _draftRetest(followup!);
+    } finally {
+      closed = true;
+      _retesting = false;
+    }
   }
 
   Future<void> _openLedgerItemNative(StudyLedgerItem item) => openEduLedgerItemNative(
@@ -2186,6 +2288,7 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
       now: effectiveNow,
     );
     final subjects = sections.active;
+    final retestTargets = eduRetestTargets(subjects.expand((s) => s.ledgerItems), effectiveNow);
     final archivedSubjects = sections.archived;
 
     final effectiveTab =
@@ -2266,6 +2369,9 @@ class _EduBookshelfDrawerHostState extends ConsumerState<EduBookshelfDrawerHost>
       onOpenBoard: (b) => unawaited(_openArchivedBoard(b)),
       onOpenLedgerItem: (item) => unawaited(_openLedgerItemNative(item)),
       onStartRetest: (subject) => unawaited(_startRetest(subject, effectiveNow)),
+      onStartMicroRetest: retestTargets.isEmpty
+          ? null
+          : () => unawaited(_startPendingMicroRetest(bookshelf, ledger, retestTargets, effectiveNow)),
     );
   }
 }

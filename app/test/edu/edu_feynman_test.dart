@@ -522,7 +522,7 @@ void main() {
       expect(find.text('费曼讲题'), findsOneWidget);
       expect(find.text('第 1 / 2 关'), findsOneWidget);
       expect(find.textContaining('辅助函数'), findsNothing);
-      expect(find.text('查看原板书（取消本步独立分）'), findsOneWidget);
+      expect(find.text('查看原板书（不算独立）'), findsOneWidget);
 
       // Step 1 weak hand-wave attempt.
       await tester.enterText(find.byKey(const Key('feynman_explanation_input')), '显然套公式可得');
@@ -572,7 +572,7 @@ void main() {
 
       expect(find.byKey(const Key('feynman_final_report')), findsOneWidget);
       expect(find.text('独立讲透 1/2'), findsOneWidget);
-      expect(find.text('查看板书 0 关'), findsOneWidget);
+      expect(find.text('看过板书 0 关'), findsOneWidget);
 
       final sendPromptBtn = find.byKey(const Key('feynman_send_report_prompt'));
       await tester.ensureVisible(sendPromptBtn);
@@ -594,7 +594,7 @@ void main() {
       final hinted = _planetSession().submitExplanation('concept_1', '我不知道');
       await tester.pumpWidget(_wrapStudioApp(Scaffold(body: EduFeynmanSheet(initialSession: hinted))));
       expect(find.textContaining('可进一步解释核心概念：木星'), findsOneWidget);
-      expect(find.textContaining('取消独立分'), findsOneWidget);
+      expect(find.text('看过概念提示 · 不算独立'), findsOneWidget);
       await tester.enterText(find.byKey(const Key('feynman_explanation_input')), _planetExplanation);
       await tester.tap(find.byKey(const Key('feynman_evaluate_button')));
       await tester.pumpAndSettle();
@@ -653,17 +653,22 @@ void main() {
 
       await tester.pumpWidget(_wrapStudioApp(Scaffold(body: EduFeynmanSheet(boardDoc: _sampleCalculusBoard()))));
 
+      expect(find.text('先合书，用自己的话讲一遍'), findsOneWidget);
       expect(find.textContaining('辅助函数'), findsNothing);
       await tester.tap(find.byKey(const Key('feynman_peek_toggle')));
       await tester.pumpAndSettle();
 
+      expect(find.text('原板书已展开，这一步不算独立讲透'), findsOneWidget);
       expect(find.textContaining('辅助函数'), findsOneWidget);
-      expect(find.text('收起原板书'), findsOneWidget);
+      expect(find.text('收起原板书（已看）'), findsOneWidget);
 
       // Hide again, then submit a rigorous explanation — still flagged as peeked!
       await tester.tap(find.byKey(const Key('feynman_peek_toggle')));
       await tester.pumpAndSettle();
       expect(find.textContaining('辅助函数'), findsNothing);
+      expect(find.text('先合书，用自己的话讲一遍'), findsNothing);
+      expect(find.text('原板书已收起（已看过，这一步不算独立讲透）'), findsOneWidget);
+      expect(find.text('展开原板书（已看）'), findsOneWidget);
 
       await tester.enterText(
         find.byKey(const Key('feynman_explanation_input')),
@@ -673,7 +678,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text(EduFeynmanDiagnosticFlag.peekedReference.label), findsOneWidget);
-      expect(find.textContaining('已看板书，不计独立分'), findsOneWidget);
+      expect(find.textContaining('已看板书 · 非独立'), findsOneWidget);
     });
 
     for (final entry in <({String label, Size size, bool dark})>[

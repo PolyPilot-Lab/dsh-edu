@@ -5,6 +5,7 @@
 // `flutter test --update-goldens test/chat/run_info_golden_test.dart`.
 
 import 'package:dsh_app/state/chat_state.dart';
+import 'package:dsh_app/state/edu_edition.dart';
 import 'package:dsh_app/ui/chat/chat_screen.dart';
 import 'package:dsh_app/ui/chat/diff_page.dart';
 import 'package:dsh_app/ui/chat/dock/dock_stack.dart' show DockFoldController;
@@ -27,7 +28,13 @@ import 'support/run_info_fixture.dart';
 Future<void> _pumpChat(WidgetTester tester, ChatHarness harness, Brightness brightness) async {
   usePhoneView(tester);
   mockClipboard(tester);
-  await tester.pumpWidget(testApp(const ChatScreen(), brightness: brightness, overrides: harness.overrides));
+  await tester.pumpWidget(
+    testApp(
+      const ChatScreen(),
+      brightness: brightness,
+      overrides: [...harness.overrides, eduEditionProvider.overrideWithValue(false)],
+    ),
+  );
   await pumpFrames(tester, 10);
 }
 

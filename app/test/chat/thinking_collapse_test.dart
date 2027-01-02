@@ -174,7 +174,7 @@ void main() {
           body: SafeArea(
             child: Padding(
               padding: const EdgeInsets.all(16),
-              child: ThinkingPill(reasoning: _english),
+              child: ThinkingPill(reasoning: _english, edu: false),
             ),
           ),
         ),

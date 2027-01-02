@@ -194,7 +194,7 @@ final RegExp _kLeadingQuoteOrBullet = RegExp(r'^(?:>\s*|[-*+•]\s+)');
 final RegExp _kMarkdownBold = RegExp(r'\*\*([^*\n]{1,200})\*\*');
 final RegExp _kTerminalPunctuation = RegExp(r'[。．.!！]+$');
 final RegExp _kNumericTerminalPunctuation = RegExp(r'[。．.]+$');
-final RegExp _kKeyLetter = RegExp(r'^(?:选(?:项|择)?\s*)?[（(【\[]?([A-H])[）)】\]]?$', caseSensitive: false);
+final RegExp _kKeyLetter = RegExp(r'^(?:选(?:项|择)?\s*)?[（(【\[]?\s*([A-H])\s*[）)】\]]?$', caseSensitive: false);
 
 final RegExp _kUnavailableKey = RegExp(
   r'^(?:'
@@ -1633,7 +1633,7 @@ bool _answersAgree(String a, String b, {required bool isChoice}) {
 }
 
 bool? _parseTruthValue(String text) {
-  final t = text.trim();
+  final t = normalizeHalfWidth(text).trim();
   if (RegExp(r'^(?:正确|对|√|✓|true|是)$', caseSensitive: false).hasMatch(t)) return true;
   if (RegExp(r'^(?:错误|错|×|✗|false|否)$', caseSensitive: false).hasMatch(t)) return false;
   return null;

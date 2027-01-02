@@ -173,6 +173,7 @@ void main() {
               ),
             ),
             brightness: brightness,
+            overrides: [eduEditionProvider.overrideWithValue(false)],
           ),
         );
         await tester.pumpAndSettle();

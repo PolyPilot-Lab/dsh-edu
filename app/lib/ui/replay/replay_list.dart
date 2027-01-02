@@ -11,6 +11,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../state/app_notes.dart';
+import '../../state/edu_edition.dart';
 import '../../state/settings_state.dart';
 import '../chat/agent/agent_mark.dart';
 import '../chat/chat_rows.dart';
@@ -151,6 +152,7 @@ class _ReplayListState extends ConsumerState<ReplayList> {
 
   @override
   Widget build(BuildContext context) {
+    final edu = ref.watch(eduEditionProvider);
     _derive(widget.frame, fold: ref.watch(settingsProvider.select((s) => s.foldCompletedTurns)));
     _followAfterFrame();
     final rows = _rows;
@@ -164,7 +166,7 @@ class _ReplayListState extends ConsumerState<ReplayList> {
           SliverToBoxAdapter(child: SizedBox(height: widget.topInset + AppSpace.sm)),
           SliverList(
             delegate: SliverChildBuilderDelegate(
-              (context, i) => _buildRow(rows, i),
+              (context, i) => _buildRow(rows, i, edu: edu),
               childCount: rows.length,
               findChildIndexCallback: (key) => key is ValueKey<String> ? indices[key.value] : null,
             ),
@@ -175,7 +177,7 @@ class _ReplayListState extends ConsumerState<ReplayList> {
     );
   }
 
-  Widget _buildRow(List<ChatRow> rows, int index) {
+  Widget _buildRow(List<ChatRow> rows, int index, {required bool edu}) {
     final row = rows[index];
     final previous = index > 0 ? rows[index - 1] : null;
     final fresh = _fresh.remove(row.key);
@@ -186,8 +188,8 @@ class _ReplayListState extends ConsumerState<ReplayList> {
           constraints: const BoxConstraints(maxWidth: AppSpace.readingWidth),
           child: Container(
             width: double.infinity,
-            padding: EdgeInsets.fromLTRB(AppSpace.gutter, replayGapBefore(row, previous), AppSpace.gutter, 0),
-            child: StreamFadeIn(enabled: fresh != null, index: fresh ?? 0, child: _rowWidget(row)),
+            padding: EdgeInsets.fromLTRB(AppSpace.gutter, replayGapBefore(row, previous, edu: edu), AppSpace.gutter, 0),
+            child: StreamFadeIn(enabled: fresh != null, index: fresh ?? 0, child: _rowWidget(row, edu: edu)),
           ),
         ),
       ),
@@ -196,7 +198,7 @@ class _ReplayListState extends ConsumerState<ReplayList> {
 
   static Future<void> _noRespond(ApprovalRequest request, ApprovalDecision decision) async {}
 
-  Widget _rowWidget(ChatRow row) {
+  Widget _rowWidget(ChatRow row, {bool edu = false}) {
     return switch (row) {
       UserRow(:final item) when dshUiReplyChip(item.text) != null => DshUiReplyChip(label: dshUiReplyChip(item.text)!),
       UserRow(:final item) => UserBubble(
@@ -213,24 +215,27 @@ class _ReplayListState extends ConsumerState<ReplayList> {
         child: AssistantMessage(
           item: item,
           showActions: showActions,
-          footnote: footnote == null ? null : TurnFootnote(trace: footnote),
+          footnote: edu || footnote == null ? null : TurnFootnote(trace: footnote),
         ),
       ),
-      TurnFootnoteRow(:final trace) => Bleed(
-        horizontal: 8,
-        child: Align(
-          alignment: Alignment.centerLeft,
-          child: TurnFootnote(trace: trace),
-        ),
-      ),
+      TurnFootnoteRow(:final trace) => edu
+          ? const SizedBox.shrink()
+          : Bleed(
+              horizontal: 8,
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: TurnFootnote(trace: trace),
+              ),
+            ),
       ToolCallRow(:final item, :final card) => ToolRow(item: item, card: card, onRespond: _noRespond),
       ToolGroupRow(:final tools, :final live) => ToolGroup(tools: tools, live: live, onRespond: _noRespond),
       final PeerTalkRow row => PeerTalk(row: row, self: AgentMark.dshId),
       final TurnProcessRow row => TurnProcess(
         row: row,
         settle: _settling.remove(row.key),
-        buildRow: _rowWidget,
-        gapBefore: replayGapBefore,
+        buildRow: (r) => _rowWidget(r, edu: edu),
+        gapBefore: (r, prev) => replayGapBefore(r, prev, edu: edu),
+        edu: edu,
       ),
       NoticeRowData(:final item) => NoticeRow(item: item),
       ChangeCardRow(:final files) => ChangeCard(files: files),
@@ -242,7 +247,7 @@ class _ReplayListState extends ConsumerState<ReplayList> {
 
 /// ChatList's spacing: 24 between turns, 8 within one, 0 between process
 /// lines, 12 before cards, 4 before a footnote.
-double replayGapBefore(ChatRow row, ChatRow? previous) {
+double replayGapBefore(ChatRow row, ChatRow? previous, {bool edu = false}) {
   bool isUser(ChatRow? r) => r is UserRow || r is PendingRow;
   bool isProcess(ChatRow? r) => switch (r) {
     ToolCallRow() || ToolGroupRow() || PeerTalkRow() || CommandNoticeRow() => true,
@@ -256,7 +261,7 @@ double replayGapBefore(ChatRow row, ChatRow? previous) {
   if (row is ApprovalRow || row is QuestionRow || row is ChangeCardRow || row is ArtifactCardRow) {
     return AppSpace.md;
   }
-  if (row is TurnFootnoteRow) return AppSpace.xs;
+  if (row is TurnFootnoteRow) return edu ? 0 : AppSpace.xs;
   return AppSpace.sm;
 }
 

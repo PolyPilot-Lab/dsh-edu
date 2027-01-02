@@ -37,6 +37,9 @@ ChatError chatError(Object error, {required String action}) {
         _ => appL10n.stateChatPresetMissing,
       },
       'agent-preset/no-default' => appL10n.stateChatPresetMissing,
+      'gateway/bad-request' => appL10n.stateChatBadRequest,
+      'gateway/internal' => appL10n.stateChatInternalError,
+      'credential/rejected' => appL10n.stateCredentialFromEnvironment,
       'FRAME_TOO_LARGE' => appL10n.stateChatImagesTooLarge,
       'WORKSPACE_UPLOAD_UNSUPPORTED' => appL10n.stateRemoteUploadUnsupported,
       'WORKSPACE_UPLOAD_TOO_LARGE' => appL10n.stateRemoteUploadTooLarge,
@@ -46,6 +49,7 @@ ChatError chatError(Object error, {required String action}) {
       'UPLOAD_LIMIT' => appL10n.stateRemoteUploadLimit,
       _ => engineErrorReason(error),
     },
+    DshProtocolException() => appL10n.stateChatUnrecognizedResponse,
     // Uploads and exports go over HTTP: any other status means no engine.
     DshHttpException() => engineErrorReason(error) ?? appL10n.commonEngineUnreachable,
     _ => engineErrorReason(error),
