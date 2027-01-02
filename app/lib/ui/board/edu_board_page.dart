@@ -342,7 +342,8 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
       _isPlayerRunning ||
       _isPlayerPaused ||
       (_player?.hasCheckpoint ?? false);
-  int get _openingCount => _doc.revealStepByStep || _lectureControlsReveal ? 1 : _doc.steps.length;
+  int get _openingCount =>
+      _doc.steps.isEmpty ? 0 : (_doc.revealStepByStep || _lectureControlsReveal ? 1 : _doc.steps.length);
   late int _revealedCount = _authorizedPrefix(_openingCount);
   int _activeIndex = 0;
   EduBoardTool _tool = EduBoardTool.pan;
@@ -1580,7 +1581,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     });
   }
 
-  void _animateTo(EduBoardCamera target, {bool instant = false}) {
+  void _animateTo(EduBoardCamera target, {bool instant = false, bool subCardPan = false}) {
     if (instant) {
       _cameraNotifier.jumpTo(target);
       return;
@@ -1594,21 +1595,27 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
       reducedMotion: EduBoardMotion.reduced(context),
       duration: EduBoardMotion.cameraDurationForDistance(dist, context: context),
       curve: EduBoardMotion.cameraGlideCurve,
+      subCardPan: subCardPan,
     );
   }
 
   bool get _interactionInProgress =>
-      _ink.hasActive || (_player?.advancementInhibited ?? _activeFollow.standaloneInhibited);
+      _ink.hasActive ||
+      (_doc.steps.isNotEmpty &&
+          (_activeFollow.standaloneInhibited || (_player?.advancementInhibited ?? false)));
   bool get _canFollow => !_detached && !_overview && !_interactionInProgress;
 
   EduBoardVisualFollow get _activeFollow {
-    final scope = (docId: _doc.id, contentRevision: _contentRevision, stepId: _doc.steps[_activeIndex].id);
+    final step = _doc.steps[_activeIndex.clamp(0, _doc.steps.length - 1)];
+    final scope = (docId: _doc.id, contentRevision: _contentRevision, stepId: step.id);
     if (_visualFollow?.scope != scope) _visualFollow = EduBoardVisualFollow(scope, _followMeasured);
     return _visualFollow!;
   }
 
   void _followMeasured(EduBoardVisualFollow source) {
-    if (!mounted || !_canFollow || _revealedCount == 0 || !identical(source, _activeFollow)) return;
+    if (!mounted || _doc.steps.isEmpty || _revealedCount == 0 || !_canFollow || !identical(source, _activeFollow)) {
+      return;
+    }
     final placed = _layout.steps[source.scope.stepId];
     if (placed == null) return;
     // Scaffold already shortens the canvas for the keyboard. Use the full
@@ -1624,10 +1631,16 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     final destination = _cameraNotifier.destination;
     final target = correction(destination);
     if (target == null) return;
-    // A second cue may arrive while the first is still panning. Keep an
-    // already-visible section exactly where it is, cancelling the old pan.
-    final redirect = _cameraNotifier.isGliding && destination.zoom == _camera.zoom;
-    _animateTo(redirect ? correction(_camera) ?? _camera : target, instant: EduBoardMotion.reduced(context));
+    // Only an active sub-card pan may be cancelled from the live pose when a
+    // second cue targets an already-visible section. An explicit step-framing
+    // glide (recenter or column switch) must preserve its destination framing.
+    final redirect = _cameraNotifier.isSubCardGlide && destination.zoom == _camera.zoom;
+    final subCardPan = !_cameraNotifier.isGliding || _cameraNotifier.isSubCardGlide;
+    _animateTo(
+      redirect ? correction(_camera) ?? _camera : target,
+      instant: EduBoardMotion.reduced(context),
+      subCardPan: subCardPan,
+    );
   }
 
   void _reattach() {
@@ -1639,13 +1652,13 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
   }
 
   void _returnToActiveStep() {
-    if (_interactionInProgress || _viewport.isEmpty || _revealedCount == 0) return;
+    if (_doc.steps.isEmpty || _revealedCount == 0 || _viewport.isEmpty || _interactionInProgress) return;
     _reattach();
     _focusStep(_activeIndex);
   }
 
   void _focusStep(int index, {bool instant = false, int? fromIndex}) {
-    if (!_canFollow || index != _activeIndex || _viewport.isEmpty || _revealedCount == 0) return;
+    if (_doc.steps.isEmpty || _revealedCount == 0 || _viewport.isEmpty || !_canFollow || index != _activeIndex) return;
     final layout = _layout;
     final clamped = index.clamp(0, _revealedCount - 1);
     final step = _doc.steps[clamped];
@@ -1830,7 +1843,6 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
 
   void _switchStepManually(int index, {bool replayWriting = true}) {
     if (_doc.steps.isEmpty) return;
-    _reattach();
     // A second tap can supersede a switch whose ledger write is still pending.
     final mode = _autoPlayNotifier.active || _isPlayerRunning
         ? _ManualSwitchPlayback.autoPlay
@@ -1865,6 +1877,9 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
     _pendingSwitchPlayback = manualPlayback ?? _ManualSwitchPlayback.none;
     final step = _doc.steps[target];
     unawaited(_revealThrough(target + 1, stillWanted: () => selection == _selectionRevision, onReady: () {
+      // Only reattach after reveal authorization succeeds so a failed ledger
+      // write leaves the learner's detached view and return action intact.
+      if (manualPlayback != null) _reattach();
       // New audio revokes playback, not the selection. An unchanged streaming
       // prefix keeps both across reparses and storage alias changes.
       final playback = _pendingSwitchPlayback;
@@ -2011,16 +2026,21 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
   }
 
   void _holdStandaloneEdit(String stepId) {
+    if (_doc.steps.isEmpty) return;
     final follow = _activeFollow;
     if (stepId != follow.scope.stepId || follow.standaloneHeld) return;
-    final step = _doc.steps[_activeIndex];
+    final step = _doc.steps[_activeIndex.clamp(0, _doc.steps.length - 1)];
     if (_locked(step) || ref.read(readAloudProvider).phaseOf(_readIdFor(step)) == ReadAloudPhase.idle) return;
     _cameraNotifier.stopGlide();
     setState(() => follow.standaloneHeld = true);
   }
 
   void _onInteractionContact(EduBoardInteractionContact contact, EduBoardContactPhase phase) {
+    if (_doc.steps.isEmpty) return;
     final edited = _activeFollow.recordContact(contact, phase);
+    if (phase == EduBoardContactPhase.down && _activeFollow.hasActiveContact) {
+      _cameraNotifier.stopGlide();
+    }
     final player = _player;
     if (player == null) {
       if (edited) _holdStandaloneEdit(contact.stepId);
@@ -2042,7 +2062,7 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
   void _continueFromInteractionHold() {
     final player = _player;
     if (player == null) {
-      setState(() => _activeFollow.standaloneHeld = false);
+      if (_doc.steps.isNotEmpty) setState(() => _activeFollow.standaloneHeld = false);
       return;
     }
     _handlePlayerEffects(player.continueFromInteractionHold(nowMs: _playerNowMs()));
@@ -3700,8 +3720,15 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
             onLiveEdit: (stepId) {
               if (!mounted || revision != _contentRevision) return;
               final player = _player;
-              if (player == null) {
-                _holdStandaloneEdit(stepId);
+              if (player == null || player.currentStepId != stepId) {
+                if (_doc.steps.isNotEmpty) {
+                  final step = _doc.steps[_activeIndex.clamp(0, _doc.steps.length - 1)];
+                  if (step.id == stepId && !_locked(step)) {
+                    // Keyboard edits have no pointer-down event to interrupt a pan.
+                    _cameraNotifier.stopGlide();
+                  }
+                }
+                if (player == null) _holdStandaloneEdit(stepId);
                 return;
               }
               if (!player.onLiveEdit(stepId)) return;
@@ -3764,8 +3791,11 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
             },
             onLassoHits: (_) {},
             onViewportChanged: (size) {
-              if (!mounted || revision != _contentRevision) return;
-              final full = Size(width, constraints.maxHeight);
+              if (!mounted) return;
+              // Viewport dimensions are a physical canvas property; dropping this
+              // callback after a same-frame content revision would leave _viewport
+              // permanently desynced from EduBoardCanvas._lastViewport.
+              final full = Size(width, constraints.maxHeight.isFinite ? constraints.maxHeight : size.height);
               final resized = full != _fullViewport;
               setState(() {
                 _viewport = size;
@@ -3773,8 +3803,8 @@ class _EduBoardPageState extends ConsumerState<EduBoardPage> with TickerProvider
               });
               if (resized) {
                 _focusStep(_activeIndex, instant: true);
-              } else {
-                follow.request();
+              } else if (_doc.steps.isNotEmpty) {
+                _activeFollow.request();
               }
             },
             cardBuilder: (context, step, active) {

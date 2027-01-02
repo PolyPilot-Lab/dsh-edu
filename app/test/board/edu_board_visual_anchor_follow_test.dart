@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:dsh_app/board/edu_board_archive.dart';
 import 'package:dsh_app/board/edu_board_cue.dart';
 import 'package:dsh_app/board/edu_board_ink.dart';
@@ -14,6 +16,7 @@ import 'package:dsh_app/ui/board/edu_board_card.dart';
 import 'package:dsh_app/ui/board/edu_board_controllers.dart';
 import 'package:dsh_app/ui/board/edu_board_labs.dart';
 import 'package:dsh_app/ui/board/edu_board_page.dart';
+import 'package:dsh_app/ui/board/edu_board_study.dart';
 import 'package:dsh_app/ui/board/edu_board_visual_anchors.dart';
 import 'package:dsh_app/ui/board/edu_board_voice_dock.dart';
 import 'package:dsh_app/ui/theme/theme.dart';
@@ -72,6 +75,13 @@ class _Pace extends EduBoardWritePaceController {
   EduBoardWritePace build() => EduBoardWritePace.normal;
 }
 
+class _FailingStudy extends EduBoardStudy {
+  _FailingStudy() : super(ProviderContainer(), 'session-fail');
+
+  @override
+  Future<bool> reveal(EduBoardDoc doc, EduBoardStep step) async => false;
+}
+
 class _Speech extends ReadAloudController {
   late String _messageId;
 
@@ -126,15 +136,20 @@ Future<({ValueNotifier<EduBoardDoc> doc, _Speech speech})> _open(
   bool lecture = false,
   bool twoSteps = false,
   Map<String, Object?> fields = const {},
+  EduBoardDoc? initialDoc,
+  EduBoardStudy? study,
+  Size viewport = _phone,
+  VoidCallback? beforePumpWidget,
 }) async {
   SharedPreferences.setMockInitialValues({});
   tester.view.devicePixelRatio = 1;
-  tester.view.physicalSize = _phone;
+  tester.view.physicalSize = viewport;
   addTearDown(tester.view.reset);
-  final doc = ValueNotifier(_doc(fields: fields, twoSteps: twoSteps));
+  final doc = ValueNotifier(initialDoc ?? _doc(fields: fields, twoSteps: twoSteps));
   addTearDown(doc.dispose);
   final archive = EduBoardArchive(rootDir: () async => throw StateError('memory'));
   final speech = _Speech();
+  beforePumpWidget?.call();
   await tester.pumpWidget(
     ProviderScope(
       overrides: [readAloudProvider.overrideWith(() => speech), eduBoardWritePaceProvider.overrideWith(_Pace.new)],
@@ -149,8 +164,13 @@ Future<({ValueNotifier<EduBoardDoc> doc, _Speech speech})> _open(
         ),
         home: ValueListenableBuilder(
           valueListenable: doc,
-          builder: (_, value, _) =>
-              EduBoardPage(doc: value, archive: archive, embedded: true, autoStartLecture: lecture),
+          builder: (_, value, _) => EduBoardPage(
+            doc: value,
+            archive: archive,
+            study: study,
+            embedded: true,
+            autoStartLecture: lecture,
+          ),
         ),
       ),
     ),
@@ -293,6 +313,7 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 650));
     expect(camera.value.y, greaterThan(firstVisual.y));
+    _expectVisible(tester, 's', EduCueTarget.formula);
     expect(camera.value.zoom, start.zoom);
     speech.play(9500);
     await tester.pump();
@@ -426,6 +447,7 @@ void main() {
     expect(_card(tester).beatTimeline, isNotNull);
     report(_lateLab);
     _canvas(tester).onCardMeasured('s', 1500);
+    tester.view.physicalSize = const Size(400, 640);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 700));
     expect(camera.value, same(dragged));
@@ -742,6 +764,363 @@ void main() {
     _card(tester).onVisualAnchorsMeasured!(_lateLab);
     await tester.pump();
     expect(_camera(tester).value, same(before));
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  test('followSubCardTarget ignores non-finite inputs instead of throwing', () {
+    const validCam = EduBoardCamera(x: 0, y: 0, zoom: 1);
+    const validRect = Rect.fromLTWH(40, 400, 300, 200);
+    expect(
+      EduBoardCamera.followSubCardTarget(
+        current: const EduBoardCamera(x: double.nan, y: 0, zoom: 1),
+        viewport: _phone,
+        topInset: 58,
+        bottomInset: 126,
+        targetWorldRect: validRect,
+      ),
+      isNull,
+    );
+    expect(
+      EduBoardCamera.followSubCardTarget(
+        current: validCam,
+        viewport: const Size(double.infinity, 640),
+        topInset: 58,
+        bottomInset: 126,
+        targetWorldRect: validRect,
+      ),
+      isNull,
+    );
+    expect(
+      EduBoardCamera.followSubCardTarget(
+        current: validCam,
+        viewport: _phone,
+        topInset: double.nan,
+        bottomInset: 126,
+        targetWorldRect: validRect,
+      ),
+      isNull,
+    );
+    expect(
+      EduBoardCamera.followSubCardTarget(
+        current: validCam,
+        viewport: _phone,
+        topInset: 58,
+        bottomInset: 126,
+        targetWorldRect: const Rect.fromLTWH(double.nan, 400, 300, 200),
+      ),
+      isNull,
+    );
+    final withBadCompanion = EduBoardCamera.followSubCardTarget(
+      current: validCam,
+      viewport: _phone,
+      topInset: 58,
+      bottomInset: 126,
+      targetWorldRect: validRect,
+      companionWorldRect: const Rect.fromLTWH(double.nan, 10, 100, 40),
+    );
+    expect(withBadCompanion, isNotNull);
+    expect(withBadCompanion!.worldToScreen(validRect.bottomRight).dy, closeTo(514, 0.01));
+  });
+
+  testWidgets('return to active step recenters a pan-only detach even when lab stays inside safe bounds', (
+    tester,
+  ) async {
+    await _open(tester);
+    final camera = _camera(tester);
+    await tester.pump(const Duration(milliseconds: 650));
+    expect(camera.isGliding, isFalse);
+    final settled = camera.value;
+    final stage = find.byType(EduBoardVisualStage);
+    expect(tester.getBottomRight(stage).dy, closeTo(514, 0.5));
+
+    // Pan slightly up and left so the lab stays wholly inside the safe viewport
+    // at the same zoom, detaching the camera from centered framing.
+    await tester.dragFrom(const Offset(16, 240), const Offset(-20, -40));
+    await tester.pump();
+    final dragged = camera.value;
+    expect(dragged.zoom, settled.zoom);
+    expect(dragged.x, lessThan(settled.x - 10));
+    expect(dragged.y, lessThan(settled.y - 20));
+    expect(tester.getTopLeft(stage).dx, greaterThanOrEqualTo(12));
+    expect(tester.getBottomRight(stage).dx, lessThanOrEqualTo(348));
+    expect(tester.getTopLeft(stage).dy, greaterThanOrEqualTo(58));
+    expect(tester.getBottomRight(stage).dy, lessThanOrEqualTo(514));
+
+    final back = find.byKey(const ValueKey('edu-board-return-live'));
+    expect(back, findsOneWidget);
+    await tester.tap(back);
+    await tester.pump();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 650));
+    expect(back, findsNothing);
+    expect(camera.isGliding, isFalse);
+    expect(camera.value.x, closeTo(settled.x, 0.5));
+    expect(camera.value.y, closeTo(settled.y, 0.5));
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('same-zoom multi-column transition preserves followRect horizontal framing for tall cards', (
+    tester,
+  ) async {
+    final twoColDoc = parseEduBoardMap({
+      'id': 'two-col',
+      'title': '双列切线',
+      'reveal': 'all',
+      'columns': [
+        {
+          'id': 'c1',
+          'title': '第一列',
+          'steps': [
+            {
+              'id': 's0',
+              'title': '第一列切线',
+              'formula': 'y=x^2',
+              'body': List.filled(14, '在曲线上选择一点，观察切线的方向。').join('\n\n'),
+              'lab': _lab,
+            },
+          ],
+        },
+        {
+          'id': 'c2',
+          'title': '第二列',
+          'steps': [
+            {
+              'id': 's1',
+              'title': '第二列切线',
+              'formula': 'y=2x',
+              'body': List.filled(14, '比较第二列中的切线与斜率关系。').join('\n\n'),
+              'lab': _lab,
+            },
+          ],
+        },
+      ],
+    })!;
+    const pane = Size(500, 640);
+    await _open(tester, initialDoc: twoColDoc, viewport: pane);
+    final camera = _camera(tester);
+    await tester.pump(const Duration(milliseconds: 650));
+    final col0Cam = camera.value;
+
+    final layout = _canvas(tester).layout;
+    final col0 = layout.columns[0];
+    final placed1 = layout.steps['s1']!;
+    final targetRect = Rect.fromLTRB(
+      placed1.rect.left,
+      placed1.rect.top - EduBoardMetrics.columnHeaderHeight - 6,
+      placed1.rect.right,
+      placed1.rect.bottom,
+    );
+    final expectedFollow = EduBoardCamera.followRect(
+      targetRect,
+      pane,
+      current: col0Cam,
+      previousColumn: Rect.fromLTRB(col0.left, EduBoardMetrics.boardOriginY, col0.left + col0.width, col0.bottom),
+      topInset: 88,
+      bottomInset: 126,
+      gap: layout.columnGap,
+    );
+    expect(expectedFollow.zoom, closeTo(col0Cam.zoom, 0.001));
+
+    // Cross-step cue to Column 1's lab (below safe.bottom at followRect destination)
+    // triggers _followMeasured while _focusStep's same-zoom glide is in progress.
+    _focus(tester, 's1', EduCueTarget.lab);
+    await tester.pump();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 650));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 650));
+    expect(_canvas(tester).activeStepId, 's1');
+    expect(camera.value.x, closeTo(expectedFollow.x, 1.0));
+    final s1Card = find.byWidgetPredicate((w) => w is EduBoardCard && w.step.id == 's1');
+    expect(tester.getTopLeft(s1Card).dx, greaterThanOrEqualTo(0));
+    expect(tester.getBottomRight(s1Card).dx, lessThanOrEqualTo(pane.width + 0.5));
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('active contact and keyboard edit protect a step when lecture is paused on another step', (
+    tester,
+  ) async {
+    final doc = parseEduBoardMap({
+      'id': 'paused-other-step',
+      'title': '跨步暂停保护',
+      'steps': [
+        {
+          'id': 's0',
+          'title': '第一步实验',
+          'formula': 'y=x^2',
+          'body': List.filled(14, '在曲线上选择一点，观察切线的方向。').join('\n\n'),
+          'say': '先观察第一步切线实验。',
+          'lab': _lab,
+          'ui': _input,
+        },
+        {
+          'id': 's1',
+          'title': '第二步总结',
+          'formula': 'y=2x',
+          'body': List.filled(14, '总结切线斜率的规律。').join('\n\n'),
+          'say': '第二步继续总结切线斜率。',
+          'lab': _lab,
+        },
+      ],
+    })!;
+    final (:speech, doc: _) = await _open(tester, initialDoc: doc, lecture: true);
+    speech.play(500);
+    await tester.pump();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 650));
+
+    // Switch lecture to s1, then interrupt it as if a voice call started.
+    await tester.tap(find.byKey(const ValueKey('edu-board-next')));
+    await tester.pump();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 650));
+    expect(_canvas(tester).activeStepId, 's1');
+    tester.widget<EduBoardVoiceDock>(find.byType(EduBoardVoiceDock)).onActiveChanged!(true);
+    await tester.pump();
+    final s1Card = find.byWidgetPredicate((w) => w is EduBoardCard && w.step.id == 's1');
+    expect(tester.widget<EduBoardCard>(s1Card).lecturePaused, isTrue);
+
+    // Voice-dock cue focuses s0 while the interrupted lecture remains on s1.
+    _focus(tester, 's0', EduCueTarget.lab);
+    await tester.pump();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 650));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 650));
+    expect(_canvas(tester).activeStepId, 's0');
+
+    final camera = _camera(tester);
+    final beforeContact = camera.value;
+    const contact = EduBoardInteractionContact(stepId: 's0', componentId: 'lab', pointerId: 9);
+    _canvas(tester).onInteractionContact!(contact, EduBoardContactPhase.down);
+    _focus(tester, 's0', EduCueTarget.title);
+    await tester.pump();
+    expect(camera.isGliding, isFalse);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 650));
+    expect(camera.value, same(beforeContact));
+
+    // Releasing contact restores follow; a keyboard edit on s0 interrupts a running glide.
+    _canvas(tester).onInteractionContact!(contact, EduBoardContactPhase.up);
+    await tester.pump();
+    _focus(tester, 's0', EduCueTarget.title);
+    await tester.pump();
+    expect(camera.isGliding, isTrue);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 650));
+    expect(camera.value.y, greaterThan(beforeContact.y));
+
+    _focus(tester, 's0', EduCueTarget.lab);
+    await tester.pump();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 650));
+
+    final field = find.byKey(const ValueKey('input:view.children[0]'));
+    await tester.tap(field);
+    await tester.pump();
+    final beforeEdit = camera.value;
+    _focus(tester, 's0', EduCueTarget.title);
+    await tester.pump();
+    expect(camera.isGliding, isTrue);
+    await tester.enterText(field, '暂停期间记录');
+    await tester.pump();
+    expect(camera.isGliding, isFalse);
+    expect(camera.value, same(beforeEdit));
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('switching to an empty-step document with an active viewport does not throw', (tester) async {
+    final (:doc, speech: _) = await _open(tester, reduced: true);
+    doc.value = const EduBoardDoc(id: 'empty-doc', title: '空板', columns: [], steps: []);
+    await tester.pump();
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('content revision bump before initial onViewportChanged still initializes viewport and follow', (
+    tester,
+  ) async {
+    final updatedRaw =
+        '```dsh-board\n${jsonEncode({
+          'id': 'demo',
+          'title': '切线与斜率',
+          'steps': [
+            {
+              'id': 's',
+              'title': '首帧更新后的标题',
+              'formula': 'y=x^2',
+              'body': List.filled(14, '在曲线上选择一点，观察切线的方向。').join('\n\n'),
+              'lab': _lab,
+            },
+          ],
+        })}\n```';
+    await _open(
+      tester,
+      reduced: true,
+      beforePumpWidget: () {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          final dockFinder = find.byType(EduBoardVoiceDock);
+          if (dockFinder.evaluate().isNotEmpty) {
+            tester.widget<EduBoardVoiceDock>(dockFinder).onBoardUpdated?.call(updatedRaw);
+          }
+        });
+      },
+    );
+    await tester.pump();
+    await tester.pump();
+    final camera = _camera(tester);
+    expect(camera.value.zoom, lessThan(1.0));
+    _expectVisible(tester, 's', EduCueTarget.lab);
+    _focus(tester, 's', EduCueTarget.title);
+    await tester.pump();
+    _expectVisible(tester, 's', EduCueTarget.title);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('failed ledger reveal during manual step switch keeps detached view and return action intact', (
+    tester,
+  ) async {
+    final study = _FailingStudy();
+    addTearDown(study.container.dispose);
+    final doc = parseEduBoardMap({
+      'id': 'gated-board',
+      'title': '受助步骤',
+      'revealStepByStep': true,
+      'steps': [
+        {
+          'id': 's0',
+          'kind': 'problem',
+          'title': '题目条件',
+          'formula': 'y=x^2',
+          'body': List.filled(14, '在曲线上选择一点，观察切线的方向。').join('\n\n'),
+          'lab': _lab,
+        },
+        {
+          'id': 's1',
+          'kind': 'hint',
+          'title': '关键提示',
+          'body': '先求导再代入切点横坐标。',
+        },
+      ],
+    })!;
+    await _open(tester, initialDoc: doc, study: study, reduced: true);
+    final camera = _camera(tester);
+    await tester.dragFrom(const Offset(16, 240), const Offset(0, 80));
+    await tester.pump();
+    final dragged = camera.value;
+    final back = find.byKey(const ValueKey('edu-board-return-live'));
+    expect(back, findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('edu-board-next')));
+    await tester.pump();
+    await tester.pump();
+    expect(_canvas(tester).activeStepId, 's0');
+    expect(back, findsOneWidget);
+    expect(camera.value, same(dragged));
+    _focus(tester, 's0', EduCueTarget.title);
+    await tester.pump();
+    expect(camera.value, same(dragged));
     await tester.pumpWidget(const SizedBox.shrink());
   });
 }

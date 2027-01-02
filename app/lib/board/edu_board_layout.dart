@@ -281,6 +281,14 @@ final class EduBoardCamera {
     Rect? companionWorldRect,
     double horizontalPadding = 12,
   }) {
+    if (!_isValidCamera(current) ||
+        !_isValidViewport(viewport) ||
+        !_isFiniteRect(targetWorldRect) ||
+        !topInset.isFinite ||
+        !bottomInset.isFinite ||
+        !horizontalPadding.isFinite) {
+      return null;
+    }
     final safe = Rect.fromLTRB(
       horizontalPadding,
       topInset,
@@ -297,7 +305,7 @@ final class EduBoardCamera {
         target.bottom <= safe.bottom) {
       return null;
     }
-    if (companionWorldRect != null && !companionWorldRect.isEmpty) {
+    if (companionWorldRect != null && _isFiniteRect(companionWorldRect) && !companionWorldRect.isEmpty) {
       final both = target.expandToInclude(project(companionWorldRect));
       if (both.width <= safe.width && both.height <= safe.height) target = both;
     }

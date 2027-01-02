@@ -35,6 +35,7 @@ final class EduBoardCameraNotifier extends ValueNotifier<EduBoardCamera> {
   EduBoardCamera _glideTo = const EduBoardCamera();
   Curve _glideCurve = EduBoardMotion.cameraGlideCurve;
   bool _glideUseSpring = false;
+  bool _subCardGlide = false;
   bool _disposed = false;
 
   /// Returns whether two camera snapshots have identical coordinates and zoom.
@@ -43,6 +44,10 @@ final class EduBoardCameraNotifier extends ValueNotifier<EduBoardCamera> {
 
   /// Whether a camera glide animation is currently running.
   bool get isGliding => _glideController?.isAnimating ?? false;
+
+  /// Whether the running glide is a sub-card follow pan rather than an explicit
+  /// step-framing or recenter transition.
+  bool get isSubCardGlide => isGliding && _subCardGlide;
 
   /// Late measurements refine a step transition at its intended reading zoom.
   EduBoardCamera get destination => isGliding ? _glideTo : value;
@@ -56,12 +61,14 @@ final class EduBoardCameraNotifier extends ValueNotifier<EduBoardCamera> {
   /// Stops any active camera glide without modifying the current camera pose.
   void stopGlide() {
     if (_disposed) return;
+    _subCardGlide = false;
     _glideController?.stop();
   }
 
   /// Stops any active glide and jumps immediately to [target].
   void jumpTo(EduBoardCamera target) {
     if (_disposed) return;
+    _subCardGlide = false;
     _glideController?.stop();
     value = target;
   }
@@ -76,6 +83,7 @@ final class EduBoardCameraNotifier extends ValueNotifier<EduBoardCamera> {
     bool reducedMotion = false,
     Duration duration = EduBoardMotion.cameraGlideMin,
     Curve curve = EduBoardMotion.cameraGlideCurve,
+    bool subCardPan = false,
   }) {
     if (_disposed) return;
     if (reducedMotion || duration <= Duration.zero || sameCamera(value, target)) {
@@ -96,6 +104,7 @@ final class EduBoardCameraNotifier extends ValueNotifier<EduBoardCamera> {
     _glideTo = target;
     _glideCurve = curve;
     _glideUseSpring = false;
+    _subCardGlide = subCardPan;
     _glideController!
       ..value = 0.0
       ..forward();
@@ -125,6 +134,7 @@ final class EduBoardCameraNotifier extends ValueNotifier<EduBoardCamera> {
     _glideFrom = value;
     _glideTo = target;
     _glideUseSpring = true;
+    _subCardGlide = false;
     final sim = AppMotion.settle(
       AppMotion.layoutSpring,
       0.0,
@@ -148,6 +158,7 @@ final class EduBoardCameraNotifier extends ValueNotifier<EduBoardCamera> {
   void dispose() {
     if (_disposed) return;
     _disposed = true;
+    _subCardGlide = false;
     _glideController?.dispose();
     _glideController = null;
     _glideVsync = null;
