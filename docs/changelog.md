@@ -2,6 +2,58 @@
 
 每个版本先中文、后英文。发版时把对应版本的正文（不含版本标题）作为 Release 正文，见 `docs/release.md`。
 
+## 0.7.0-alpha · 2027-01-02
+
+### 中文
+
+**DSH-EDU v0.7.0-alpha 是公开预发布版。** 教育版需手动更新。安装前请备份重要学习记录，下载后对照 `SHA256SUMS.txt` 校验。遇到签名不匹配，请先保留原应用和数据。
+
+#### 白板里可以动手试的四类实验
+
+当讲解步骤包含相应实验时，可以直接在白板上操作。
+
+- **算法**　逐步查看排序、二分查找和网格最短路。
+- **物理与电路**　调整斜面参数，或拖动时间滑块观察电容充电。
+- **化学**　观察滴定曲线，或调节温度查看化学平衡移动方向。
+- **几何**　拖动三角形顶点，观察角度和面积如何变化。
+
+#### 学习单、批注与旧记录
+
+- 从当前白板导出 Markdown 或 HTML 学习单时，内容跟随板书进度和「先猜后看」的解锁状态。未显示的笔迹保留在原板上。学习单记录实验题设，不保存每次拖动的状态。
+- 圈选、批注和连线的定位更一致，箭头和红圈会避开公式编号。不同会话和白板中的互动卡片分别保存输入状态。
+- 修复部分旧白板在书架上显示「0 步」的问题。重新打开可读取的旧记录时会补齐步数，保留笔迹和进度。此修复无法找回已被覆盖的资料。
+
+#### 安装与限制
+
+- **Android 8.0 及以上**　arm64-v8a，构建号 `101020815`。沿用 v0.6.0-alpha 的 Android Debug 签名，仅供侧载测试。
+- **macOS**　适用于 Apple Silicon，解压 ZIP 使用。应用采用本地 ad-hoc 签名，未经 Apple 公证，首次打开可能受到系统限制。
+- 本次验证覆盖自动化回归、旧版合成数据迁移和安装包检查，未在 Android 真机上实测覆盖安装。AI 讲解和批改会将你提交的内容发送给所选模型服务，可能产生费用。请勿发送敏感资料。
+
+### English
+
+**DSH-EDU v0.7.0-alpha is a public prerelease.** Update manually. Back up important study records before installing and verify downloads against `SHA256SUMS.txt`. If the signing certificate does not match, keep your existing app and data in place.
+
+#### Four kinds of interactive labs
+
+When a lesson includes a supported lab, you can try it directly on the board.
+
+- **Algorithms** — Step through sorting, binary search and shortest paths on a grid.
+- **Physics and circuits** — Adjust an inclined plane or move the time slider to see a capacitor charge.
+- **Chemistry** — Explore a titration curve or change the temperature to see which way equilibrium shifts.
+- **Geometry** — Drag a triangle’s vertices and watch the angles and area change.
+
+#### Study sheets, annotations and saved work
+
+- Markdown and HTML exports from the live board follow writing progress and respect locked predictions. Hidden strokes stay on the original board. The sheet records the experiment’s original inputs, without replaying each adjustment.
+- Selections, annotations and links align more consistently. Circles and arrows keep equation numbers clear. Interactive inputs stay separate across boards and conversations.
+- Reopening a readable legacy board can repair a zero-step entry while preserving handwriting and progress. This cannot recover overwritten material.
+
+#### Installation and limitations
+
+- **Android 8.0 or later** — arm64-v8a, build `101020815`. The APK uses the same Android Debug certificate as v0.6.0-alpha and is intended for sideload testing only.
+- **macOS** — Unzip the Apple Silicon package. The app is ad-hoc signed and has not been notarized by Apple. Gatekeeper may block the first launch.
+- Verification covered automated regression tests, migration of synthetic records from the previous release and package checks. An in-place upgrade on physical Android hardware was not tested. AI tutoring and grading send submitted content to your chosen model provider and may incur charges. Avoid sending sensitive material.
+
 ## 0.6.0-alpha · 2027-01-02
 
 ### 中文
